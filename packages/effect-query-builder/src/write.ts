@@ -89,23 +89,19 @@ type SelectProjection<Q extends QueryOperand> = ReturnType<
   Q[typeof QueryTypeId]
 >["selection"];
 
-type SelectKeys<Q extends QueryOperand> = ScalarKey<SelectProjection<Q>>;
-
 type SelectRow<Q extends QueryOperand> = Effect.Success<Q>[number];
 
-type ForKey<Row, Key extends string> = Key extends keyof Row
-  ? Row[Key]
-  : Key extends `${infer N extends number}`
-    ? Row[N & keyof Row]
-    : never;
+type ForKey<Row, Key extends string> = Row extends unknown
+  ? Key extends keyof Row
+    ? Row[Key]
+    : Key extends `${infer N extends number}`
+      ? Row[N & keyof Row]
+      : never
+  : never;
 
-type SelectedSqlValue<Q extends QueryOperand, K extends SelectKeys<Q>> =
-  | NonNullable<ScalarValue<SelectProjection<Q>, K>>
-  | (null extends
-      | ScalarEncoded<SelectProjection<Q>, K>
-      | ForKey<SelectRow<Q>, K>
-      ? null
-      : never);
+type SelectedSqlValue<P, Row, K extends ScalarKey<P>> =
+  | NonNullable<ScalarValue<P, K>>
+  | (null extends ScalarEncoded<P, K> | ForKey<Row, K> ? null : never);
 
 type RequiredEncodedKeys<S extends RowSchema> = StringKey<
   {
@@ -117,23 +113,32 @@ type RequiredEncodedKeys<S extends RowSchema> = StringKey<
   }[keyof S["Encoded"]]
 >;
 
-type InvalidSelectFields<S extends RowSchema, Q extends QueryOperand> = {
-  [K in keyof S["fields"]]-?: StringKey<K> extends SelectKeys<Q>
-    ? [SelectedSqlValue<Q, StringKey<K>>] extends [S["fields"][K]["Encoded"]]
+type InvalidSelectFields<S extends RowSchema, P, Row> = {
+  [K in keyof S["fields"]]-?: StringKey<K> extends ScalarKey<P>
+    ? [SelectedSqlValue<P, Row, StringKey<K>>] extends [
+        S["fields"][K]["Encoded"],
+      ]
       ? never
       : K
     : never;
 }[keyof S["fields"]];
 
+type InvalidInsertProjection<S extends RowSchema, P, Row> = [P] extends [never]
+  ? true
+  : P extends unknown
+    ? | Exclude<RequiredEncodedKeys<S>, ScalarKey<P>>
+      | Exclude<ScalarKey<P>, StringKey<keyof S["fields"]>>
+      | NonScalarKey<P>
+      | InvalidSelectFields<S, P, Row>
+      | ([ScalarKey<P>] extends [never] ? true : never)
+    : never;
+
 type CheckInsertSelect<S extends RowSchema, Q extends QueryOperand> = [
-  | Exclude<RequiredEncodedKeys<S>, SelectKeys<Q>>
-  | Exclude<SelectKeys<Q>, StringKey<keyof S["fields"]>>
-  | NonScalarKey<SelectProjection<Q>>
-  | InvalidSelectFields<S, Q>,
+  Q extends QueryOperand
+    ? InvalidInsertProjection<S, SelectProjection<Q>, SelectRow<Q>>
+    : never,
 ] extends [never]
-  ? [SelectKeys<Q>] extends [never]
-    ? never
-    : unknown
+  ? unknown
   : never;
 
 type WriteProjection = Readonly<Record<string, SqlValueInput>>;
@@ -361,7 +366,7 @@ interface InsertBuilder<
   ) => InsertQuery<T, D & ExpressionDialect<WriteInputValues<RowOf<Input>>>, M>;
   readonly fromSelect: <Q extends QueryOperand>(
     query: Q &
-      CheckInsertSelect<T["insert"], NoInfer<Q>> &
+      CheckInsertSelect<T["insert"], Q> &
       CheckDialect<D & NoInfer<OperandDialect<Q>>>
   ) => InsertQuery<T, D & OperandDialect<Q>, M, never>;
 }
