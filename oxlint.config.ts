@@ -26,6 +26,16 @@ export default defineConfig({
       },
     },
     {
+      files: ["packages/effect-query-builder/tests/fixtures/**/*.ts"],
+      rules: { "landmines-structure/test-file-names": "off" },
+    },
+    {
+      files: [
+        "packages/effect-query-builder/tests/fixtures/ddl-migrations/[0-9]*_*.ts",
+      ],
+      rules: { "unicorn/filename-case": "off" },
+    },
+    {
       files: [
         "packages/effect-query-builder/src/column-names.ts",
         "packages/effect-query-builder/src/kernel/invariants.ts",

@@ -108,6 +108,41 @@ The `/pg`, `/sqlite`, and `/mysql` entry points scope builders to those dialects
 
 When interpolating a scoped or dialect-specific SELECT into an Effect SQL template, use `.toFragment(dialect)` with the dialect of the client that will run the statement. Running the builder directly as an Effect checks the dialect against `SqlClient`.
 
+## Migrations
+
+Import `effect-query-builder/ddl` to use table definitions in an Effect SQL migration. Each DDL operation is an Effect that uses the active `SqlClient` to select its dialect. Call `.toFragment(dialect)` to interpolate the operation into an Effect SQL template.
+
+```ts
+import { Effect, Schema } from "effect";
+import { Table } from "effect-query-builder";
+import * as Ddl from "effect-query-builder/ddl";
+
+const users = Table.fromSchema(
+  "users",
+  Schema.Struct({ id: Schema.Int, email: Schema.String }),
+  {
+    primaryKey: "id",
+    columns: {
+      id: { autoIncrement: true },
+      email: { sqlType: { mysql: "VARCHAR(255)" } },
+    },
+  }
+);
+
+export default Effect.gen(function* () {
+  yield* Ddl.createTable(users, { ifNotExists: true });
+  yield* Ddl.createIndex(users, {
+    name: "users_email_idx",
+    columns: [users.c.email],
+    unique: true,
+  });
+});
+```
+
+`createTable` uses the table's physical names, SQL types, nullability, defaults, and constraints. Put `autoIncrement: true` on a single-column integer primary key to use the database's identity syntax. For `Table.fromModel`, define the model's write variants with `Model.GeneratedByDb` so inserts and updates omit that field. Column `default` and `sqlType` overrides are SQL written by the migration author. Foreign keys accept SQL actions such as `onDelete: "CASCADE"` and `onUpdate: "RESTRICT"`.
+
+Pass the same index definition to `dropIndex`. For `alterTable(table).addColumn(column)`, use the table definition that includes the new column. To rename or drop a column, pass its reference from the definition before the change. The second argument to `renameColumn` is the new physical name. PostgreSQL and MySQL also support `addConstraint` and `dropConstraint` for primary keys, unique constraints, and foreign keys. SQLite requires a table rebuild to add or drop these table constraints. [SQLite `ALTER TABLE`](https://sqlite.org/lang_altertable.html)
+
 ## Development
 
 ```bash
@@ -117,7 +152,7 @@ bun run check
 bun test
 ```
 
-The nested relation integration test always runs on SQLite. Set `EQB_TEST_POSTGRES_URL` and `EQB_TEST_MYSQL_URL` to a PostgreSQL and MySQL test database to run the same cases on those engines with `bun test`. The test creates temporary tables on its own connection.
+The nested relation and DDL migration integration tests always run on SQLite. Set `EQB_TEST_POSTGRES_URL` and `EQB_TEST_MYSQL_URL` to dedicated test databases to run the same cases on PostgreSQL and MySQL with `bun test`.
 
 ## Verify the compiler kernel
 
