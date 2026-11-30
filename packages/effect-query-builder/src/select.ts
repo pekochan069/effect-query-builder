@@ -247,14 +247,15 @@ interface SelectResult<
   Override,
   C extends Scope,
   Compound extends boolean,
->
-  extends
-    Effect.Effect<
-      readonly Result<P, N, Override>[],
-      SelectError,
-      SqlClient.SqlClient | DecodeServices<P>
-    >,
-    Statement.Fragment {
+> extends Effect.Effect<
+  readonly Result<P, N, Override>[],
+  SelectError,
+  SqlClient.SqlClient | DecodeServices<P>
+> {
+  readonly [Statement.FragmentTypeId]: Statement.FragmentTypeId;
+  readonly segments: SqlDialect extends D & SelectionDialect<P>
+    ? Statement.Fragment["segments"]
+    : unknown;
   readonly [QueryTypeId]: () => QuerySnapshot<P>;
   readonly as: <const Name extends string>(
     name: Name
@@ -338,7 +339,9 @@ interface SelectResult<
     dialect: D & SelectionDialect<P>
   ) => ReturnType<typeof compileSelect>;
   readonly toFragment: (
-    dialect?: D & SelectionDialect<P>
+    ...args: SqlDialect extends D & SelectionDialect<P>
+      ? [dialect?: SqlDialect]
+      : [dialect: D & SelectionDialect<P>]
   ) => Statement.Fragment;
   readonly findOne: () => Effect.Effect<
     Result<P, N, Override>,
