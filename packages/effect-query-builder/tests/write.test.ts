@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
-import { DateTime, Effect, Result, Schema, Stream } from "effect";
+import { DateTime, Effect, Exit, Result, Schema, Stream } from "effect";
 import { Reactivity } from "effect/reactivity";
 import { Model } from "effect/schema";
 import { SqlClient, SqlError, Statement } from "effect/sql";
@@ -296,6 +296,69 @@ test("deletes through an alias and decodes only the matching SQLite row", () => 
     { id: 1 },
     { id: 3 },
   ]);
+});
+
+test("catches a WHERE scope error before executing a write", () => {
+  using database = new Database(":memory:");
+  setupUsers(database);
+  const statements: string[] = [];
+
+  const client = makeClient(database, (sql) => {
+    statements.push(sql);
+  });
+
+  const person = alias(users, "person");
+
+  const run = Effect.suspend(() => {
+    const query = deleteFrom(person)
+      // @ts-expect-error Bypass static scope checks to exercise the runtime guard.
+      .where(eq(users.c.id, 1));
+
+    return Effect.provideService(query, SqlClient.SqlClient, client);
+  }).pipe(
+    Effect.catchTag("WriteInputError", (failure) =>
+      Effect.succeed(failure._tag)
+    )
+  );
+
+  expect(Effect.runSyncExit(run)).toEqual(Exit.succeed("WriteInputError"));
+  expect(statements).toEqual([]);
+});
+
+test.each([
+  [
+    "a value without a SQL expression",
+    () =>
+      deleteFrom(users)
+        // @ts-expect-error Bypass static projection checks to exercise the runtime guard.
+        .returning({ id: 1 })
+        .toFragment("sqlite"),
+  ],
+  [
+    "a column from outside the write target",
+    () =>
+      deleteFrom(users)
+        // @ts-expect-error Bypass static scope checks to exercise the runtime guard.
+        .returning({ id: alias(users, "person").c.id })
+        .where(eq(users.c.id, 1))
+        .toFragment("sqlite"),
+  ],
+  [
+    "a different table",
+    () =>
+      deleteFrom(users)
+        // @ts-expect-error Bypass static projection checks to exercise the runtime guard.
+        .returning(alias(users, "person"))
+        .toFragment("sqlite"),
+  ],
+])("catches a RETURNING error for %s", (_, toFragment) => {
+  const run = Effect.suspend(toFragment).pipe(
+    Effect.catchTag("WriteInputError", (failure) =>
+      Effect.succeed(failure._tag)
+    )
+  );
+
+  expect(Effect.runSyncExit(run)).toEqual(Exit.succeed("WriteInputError"));
 });
 
 test("compiles aliased DELETE for strict MySQL and opt-in MariaDB", () => {
