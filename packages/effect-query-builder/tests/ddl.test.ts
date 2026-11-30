@@ -144,6 +144,26 @@ test("auto increment rejects an explicit default", () => {
   );
 });
 
+test.each([
+  ["empty", ""],
+  ["whitespace-only", " \t\n"],
+] as const)("DDL rejects %s column defaults", (_, defaultExpression) => {
+  const items = Table.fromSchema("items", Schema.Struct({ id: Schema.Int }), {
+    columns: { id: { default: defaultExpression } },
+  });
+
+  const statements = [
+    Ddl.createTable(items),
+    Ddl.alterTable(items).addColumn(items.c.id),
+  ];
+
+  for (const statement of statements) {
+    expect(() => statement.toFragment("sqlite")).toThrow(
+      "Default SQL expression for items.id must not be empty"
+    );
+  }
+});
+
 test.each(["pg", "sqlite", "mysql"] as const)(
   "%s auto increment rejects a noninteger SQL type",
   (dialect) => {

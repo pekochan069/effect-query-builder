@@ -65,9 +65,6 @@ export interface Column<
 export const isColumn = (value: unknown): value is Column =>
   Predicate.hasProperty(value, ColumnTypeId);
 
-export const isDefinitionColumn = (value: ForeignKey["references"][number]) =>
-  definitionColumns.has(value);
-
 type Columns<
   Name extends QualifiedName,
   Fields extends Schema.Struct.Fields,
@@ -426,7 +423,7 @@ function makeColumns(
 const copyKeys = <T>([first, ...rest]: NonEmpty<T>) =>
   Object.freeze([first, ...rest] as const);
 
-export const validateForeignKeyReferences = (
+const validateForeignKeyTargetColumns = (
   columnCount: number,
   references: readonly ForeignKey["references"][number][]
 ) => {
@@ -455,6 +452,19 @@ export const validateForeignKeyReferences = (
       "Foreign keys must reference distinct columns of the target table"
     );
   }
+};
+
+export const validateForeignKeyReferences = (
+  columnCount: number,
+  references: readonly ForeignKey["references"][number][]
+) => {
+  if (!references.every((reference) => definitionColumns.has(reference))) {
+    throw new TypeError(
+      "Foreign keys must reference columns from a table definition"
+    );
+  }
+
+  validateForeignKeyTargetColumns(columnCount, references);
 };
 
 const makeConstraints = <Key extends string>(
@@ -488,7 +498,7 @@ const makeConstraints = <Key extends string>(
   if (foreignKeys !== undefined) {
     constraints.foreignKeys = Object.freeze(
       foreignKeys.map(({ columns, references, onDelete, onUpdate }) => {
-        validateForeignKeyReferences(columns.length, references);
+        validateForeignKeyTargetColumns(columns.length, references);
 
         if (
           (onDelete !== undefined && !isForeignKeyAction(onDelete)) ||
@@ -836,7 +846,7 @@ const tableFactory = (naming?: ColumnNaming) => {
   >(
     name: Name,
     schema: Schema.Struct<Fields>,
-    ...[options]:
+    ...options:
       | (undefined extends Options ? [] : never)
       | [options: Options & ColumnOptionsCheck<Fields, NoInfer<Options>>]
   ): SchemaTable<Name, Fields, Options>;

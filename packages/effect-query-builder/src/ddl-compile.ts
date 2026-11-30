@@ -5,7 +5,6 @@ import type { SqlDialect } from "./kernel/compile.ts";
 import { quoteWithDoubledDelimiter } from "./kernel/invariants.ts";
 import {
   isColumn,
-  isDefinitionColumn,
   isForeignKeyAction,
   isTableSource,
   validateForeignKeyReferences,
@@ -173,6 +172,12 @@ export const renderColumn = (
     return autoIncrementColumn(column, type, dialect);
   }
 
+  if (column.default?.trim() === "") {
+    throw new DdlInputError(
+      `Default SQL expression for ${column.table.name}.${column.key} must not be empty`
+    );
+  }
+
   const notNull =
     column.nullable && !key.includes(column.key) ? "" : " NOT NULL";
 
@@ -219,12 +224,6 @@ export const foreignKeyClause = (
   { references, onDelete, onUpdate }: ForeignKeyTarget,
   dialect: SqlDialect
 ) => {
-  if (!references.every(isDefinitionColumn)) {
-    throw new DdlInputError(
-      "Foreign keys must reference columns from a table definition"
-    );
-  }
-
   checkInput(() => {
     validateForeignKeyReferences(columns.length, references);
   });
