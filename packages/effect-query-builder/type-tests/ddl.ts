@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect";
 import { alias, from, Table } from "effect-query-builder";
 import * as Ddl from "effect-query-builder/ddl";
 import { flatMap } from "effect/Effect";
+import * as Model from "effect/schema/Model";
 import { SqlClient } from "effect/sql";
 import type { SqlError, Statement } from "effect/sql";
 
@@ -77,3 +78,37 @@ Ddl.dropTable(derived);
 
 // @ts-expect-error Fragment construction needs the target dialect.
 Ddl.createTable(after).toFragment();
+
+const oldPhysicalName = Table.fromSchema(
+  "accounts",
+  Schema.Struct({ id: Schema.Int }),
+  { columns: { id: { name: "old_id" } } }
+);
+
+const newPhysicalName = Table.fromSchema(
+  "accounts",
+  Schema.Struct({ id: Schema.Int }),
+  { columns: { id: { name: "new_id" } } }
+);
+
+const physicalIndex = {
+  columns: [oldPhysicalName.c.id],
+  name: "accounts_id_idx",
+} as const;
+
+// @ts-expect-error The indexed physical name has changed.
+Ddl.createIndex(newPhysicalName, physicalIndex);
+
+// @ts-expect-error The indexed physical name has changed.
+Ddl.dropIndex(newPhysicalName, physicalIndex);
+
+// @ts-expect-error The source column must carry the current physical name.
+Ddl.alterTable(newPhysicalName).renameColumn(oldPhysicalName.c.id, "future_id");
+
+class Account extends Model.Class<Account>("Account")({ id: Schema.Int }) {}
+
+const modelAccount = Table.fromModel("accounts", Account, {
+  columns: { id: { name: "account_id" } },
+});
+
+export const modelPhysicalName: "account_id" = modelAccount.c.id.name;

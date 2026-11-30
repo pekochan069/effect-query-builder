@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
 import { Effect, Schema } from "effect";
@@ -5,10 +6,105 @@ import { Reactivity } from "effect/reactivity";
 import { SqlClient, SqlError, Statement } from "effect/sql";
 
 import * as Ddl from "../src/ddl.ts";
-import { Table } from "../src/index.ts";
+import { alias, from, Table } from "../src/index.ts";
 import type { SqlDialect } from "../src/kernel/compile.ts";
 
 const compiler = Statement.makeCompilerSqlite();
+
+const sqliteSql = (statement: Ddl.DdlStatement) =>
+  compiler.compile(statement.toFragment("sqlite"), true)[0];
+
+test("SQLite DROP TABLE leaves a same-named table in an attached schema", () => {
+  using database = new Database(":memory:");
+
+  const users = Table.fromSchema("users", Schema.Struct({ id: Schema.Int }));
+
+  database.run("ATTACH DATABASE ':memory:' AS archive");
+  database.run("CREATE TABLE archive.users (id INTEGER)");
+  database.run(sqliteSql(Ddl.dropTable(users, { ifExists: true })));
+
+  expect(
+    database.query("SELECT name FROM archive.sqlite_schema").all()
+  ).toEqual([{ name: "users" }]);
+});
+
+test("SQLite DROP INDEX leaves a same-named index in an attached schema", () => {
+  using database = new Database(":memory:");
+
+  const users = Table.fromSchema("users", Schema.Struct({ id: Schema.Int }));
+  const index = { name: "users_idx", columns: [users.c.id] } as const;
+
+  database.run("ATTACH DATABASE ':memory:' AS archive");
+  database.run("CREATE TABLE archive.users (id INTEGER)");
+  database.run("CREATE INDEX archive.users_idx ON users (id)");
+
+  expect(() => database.run(sqliteSql(Ddl.dropIndex(users, index)))).toThrow(
+    /no such index/u
+  );
+  expect(
+    database.query("SELECT name FROM archive.sqlite_schema ORDER BY name").all()
+  ).toEqual([{ name: "users" }, { name: "users_idx" }]);
+});
+
+test("SQLite ALTER and CREATE INDEX target the main table through a temporary shadow", () => {
+  using database = new Database(":memory:");
+
+  const users = Table.fromSchema("users", Schema.Struct({ id: Schema.Int }));
+  const index = { name: "users_idx", columns: [users.c.id] } as const;
+
+  database.run("CREATE TEMP TABLE users (id INTEGER)");
+  database.run(sqliteSql(Ddl.createTable(users)));
+  database.run(sqliteSql(Ddl.createIndex(users, index)));
+  database.run(
+    sqliteSql(Ddl.alterTable(users).renameColumn(users.c.id, "user_id"))
+  );
+
+  expect(
+    database.query("SELECT name FROM main.sqlite_schema ORDER BY name").all()
+  ).toEqual([{ name: "users" }, { name: "users_idx" }]);
+  expect(database.query("SELECT user_id FROM main.users").all()).toEqual([]);
+  expect(database.query("SELECT id FROM temp.users").all()).toEqual([]);
+});
+
+test("SQLite enforces non-null members of a composite primary key", () => {
+  using database = new Database(":memory:");
+
+  const revisions = Table.fromSchema(
+    "revisions",
+    Schema.Struct({
+      documentId: Schema.NullOr(Schema.Int),
+      revision: Schema.Int,
+    }),
+    { primaryKey: ["documentId", "revision"] }
+  );
+
+  database.run(sqliteSql(Ddl.createTable(revisions)));
+
+  expect(() => database.run("INSERT INTO revisions VALUES (NULL, 1)")).toThrow(
+    /NOT NULL constraint failed: revisions\.documentId/u
+  );
+});
+
+test("auto increment requires the column to be the sole primary key", () => {
+  const items = Table.fromSchema("items", Schema.Struct({ id: Schema.Int }), {
+    columns: { id: { autoIncrement: true } },
+  });
+
+  expect(() => Ddl.createTable(items).toFragment("pg")).toThrow(
+    "An autoIncrement column must be the sole primary key"
+  );
+});
+
+test("CREATE and DROP TABLE existence clauses are opt-in", () => {
+  const items = Table.fromSchema("items", Schema.Struct({ id: Schema.Int }));
+
+  expect(
+    compiler.compile(Ddl.createTable(items).toFragment("pg"), true)
+  ).toEqual(['CREATE TABLE "items" ("id" INTEGER NOT NULL)', []]);
+  expect(compiler.compile(Ddl.dropTable(items).toFragment("pg"), true)).toEqual(
+    ['DROP TABLE "items"', []]
+  );
+});
 
 const owners = Table.fromSchema(
   { schema: "data.part", name: "owners" },
@@ -268,6 +364,35 @@ test("SQLite rejects foreign keys between attached schemas that only differ by n
 
   expect(() => Ddl.createTable(child).toFragment("sqlite")).toThrow(
     "SQLite foreign keys must reference a table in the same schema"
+  );
+});
+
+test("CREATE TABLE rejects foreign keys to query aliases", () => {
+  const ownerAlias = alias(owners, "owner_alias");
+
+  const child = Table.fromSchema(
+    "child",
+    Schema.Struct({ parentId: Schema.Int }),
+    { foreignKeys: [{ columns: ["parentId"], references: [ownerAlias.c.id] }] }
+  );
+
+  expect(() => Ddl.createTable(child).toFragment("pg")).toThrow(
+    "Foreign keys must reference columns from a table definition"
+  );
+});
+
+test("ALTER TABLE rejects foreign keys to derived query tables", () => {
+  const derivedOwners = from(owners).as("derived_owners");
+
+  const statement = Ddl.alterTable(records).addConstraint({
+    kind: "foreignKey",
+    columns: [records.c.ownerId],
+    name: "records_owner_fk",
+    references: [derivedOwners.c.id],
+  });
+
+  expect(() => statement.toFragment("pg")).toThrow(
+    "Foreign keys must reference columns from a table definition"
   );
 });
 

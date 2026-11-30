@@ -5,6 +5,7 @@ import type { SqlDialect } from "./kernel/compile.ts";
 import { quoteWithDoubledDelimiter } from "./kernel/invariants.ts";
 import {
   isColumn,
+  isDefinitionColumn,
   isForeignKeyAction,
   isTableSource,
   validateForeignKeyReferences,
@@ -54,13 +55,19 @@ export const quoteIdentifier = (name: string, dialect: SqlDialect) => {
   return quoteWithDoubledDelimiter(name, dialect === "mysql" ? "`" : '"');
 };
 
+const sqliteDefaultSchema = "main";
+
 export const quoteQualified = (
   { name, schema }: QualifiedName,
   dialect: SqlDialect
-) =>
-  schema === undefined
+) => {
+  const namespace =
+    schema ?? (dialect === "sqlite" ? sqliteDefaultSchema : undefined);
+
+  return namespace === undefined
     ? quoteIdentifier(name, dialect)
-    : `${quoteIdentifier(schema, dialect)}.${quoteIdentifier(name, dialect)}`;
+    : `${quoteIdentifier(namespace, dialect)}.${quoteIdentifier(name, dialect)}`;
+};
 
 export const columnList = (
   columns: readonly Pick<Column, "name">[],
@@ -202,7 +209,7 @@ const foreignKeyAction = (
 };
 
 const sqliteSchema = (name: QualifiedName) =>
-  (name.schema ?? "main").replaceAll(/[A-Z]/gu, (letter) =>
+  (name.schema ?? sqliteDefaultSchema).replaceAll(/[A-Z]/gu, (letter) =>
     letter.toLowerCase()
   );
 
@@ -212,9 +219,9 @@ export const foreignKeyClause = (
   { references, onDelete, onUpdate }: ForeignKeyTarget,
   dialect: SqlDialect
 ) => {
-  if (!references.every(isColumn)) {
+  if (!references.every(isDefinitionColumn)) {
     throw new DdlInputError(
-      "Foreign keys must reference branded table columns"
+      "Foreign keys must reference columns from a table definition"
     );
   }
 

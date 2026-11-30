@@ -110,7 +110,7 @@ When interpolating a scoped or dialect-specific SELECT into an Effect SQL templa
 
 ## Migrations
 
-Import `effect-query-builder/ddl` to use table definitions in an Effect SQL migration. Each DDL operation is an Effect that uses the active `SqlClient` to select its dialect. Call `.toFragment(dialect)` to interpolate the operation into an Effect SQL template.
+Import `effect-query-builder/ddl` to use table definitions in an Effect SQL migration. Each DDL operation is an Effect that uses the active `SqlClient` to select its dialect. Load migration files with `fromFileSystem` from `effect/sql/MigratorFileSystem`, or pass the Effects to `Migrator.fromRecord`. Call `.toFragment(dialect)` to interpolate an operation into an Effect SQL template.
 
 ```ts
 import { Effect, Schema } from "effect";
@@ -139,9 +139,13 @@ export default Effect.gen(function* () {
 });
 ```
 
-`createTable` uses the table's physical names, SQL types, nullability, defaults, and constraints. Put `autoIncrement: true` on a single-column integer primary key to use the database's identity syntax. For `Table.fromModel`, define the model's write variants with `Model.GeneratedByDb` so inserts and updates omit that field. Column `default` and `sqlType` overrides are SQL written by the migration author. Foreign keys accept SQL actions such as `onDelete: "CASCADE"` and `onUpdate: "RESTRICT"`.
+`createTable` uses the table's physical names, SQL types, nullability, defaults, and constraints. Put `autoIncrement: true` on a single-column integer primary key to generate values in the database. For `Table.fromModel`, define the model's write variants with `Model.GeneratedByDb` so inserts and updates omit that field. Column `default` and `sqlType` overrides are SQL written by the migration author. Foreign keys accept columns from table definitions and SQL actions such as `onDelete: "CASCADE"` and `onUpdate: "RESTRICT"`.
 
-Pass the same index definition to `dropIndex`. For `alterTable(table).addColumn(column)`, use the table definition that includes the new column. To rename or drop a column, pass its reference from the definition before the change. The second argument to `renameColumn` is the new physical name. PostgreSQL and MySQL also support `addConstraint` and `dropConstraint` for primary keys, unique constraints, and foreign keys. SQLite requires a table rebuild to add or drop these table constraints. [SQLite `ALTER TABLE`](https://sqlite.org/lang_altertable.html)
+Pass the same index definition to `dropIndex`. For `alterTable(table).addColumn(column)`, use the table definition that includes the new column. To rename or drop a column, pass its reference from the definition before the change. The second argument to `renameColumn` is the new physical name. PostgreSQL and MySQL also support `addConstraint` and `dropConstraint` for primary keys, unique constraints, and foreign keys.
+
+TypeScript checks schema keys and literal column name overrides. When a name comes from the naming function or another runtime value, the builder checks the column reference before sending SQL.
+
+SQLite DDL uses `main` when the table definition omits its schema. Pass an explicit schema for an attached or temporary database. SQLite requires a table rebuild to add or drop table constraints. [SQLite name resolution](https://sqlite.org/lang_naming.html) [SQLite `ALTER TABLE`](https://sqlite.org/lang_altertable.html)
 
 ## Development
 
