@@ -7,6 +7,7 @@ import type {
   Struct as VariantStruct,
 } from "effect/schema/VariantSchema";
 import type { SqlConnection, Statement } from "effect/sql";
+import type { Mutable } from "effect/Types";
 
 import { columnName, hasDuplicateColumnNames } from "./column-names.ts";
 import type { ColumnNaming } from "./column-names.ts";
@@ -57,6 +58,7 @@ export interface Column<
   readonly sqlType: SqlTypes;
   readonly default?: string;
   readonly generated: boolean;
+  readonly autoIncrement?: true;
 }
 
 export const isColumn = (value: unknown): value is Column =>
@@ -78,13 +80,40 @@ export interface ColumnOptions {
   readonly sqlType?: string | Readonly<Partial<SqlTypes>>;
   readonly default?: string;
   readonly generated?: boolean;
+  readonly autoIncrement?: boolean;
 }
 
-interface ForeignKey<Key extends string> {
+type GeneratedColumnSetting =
+  | { readonly generated: true }
+  | { readonly autoIncrement: true };
+
+const isGenerated = (
+  options: ColumnOptions | undefined
+): options is GeneratedColumnSetting =>
+  options?.generated === true || options?.autoIncrement === true;
+
+const foreignKeyActions = [
+  "NO ACTION",
+  "RESTRICT",
+  "CASCADE",
+  "SET NULL",
+  "SET DEFAULT",
+] as const;
+
+export type ForeignKeyAction = (typeof foreignKeyActions)[number];
+
+export const isForeignKeyAction = (
+  action: unknown
+): action is ForeignKeyAction =>
+  foreignKeyActions.some((supported) => action === supported);
+
+export interface ForeignKey<Key extends string = string> {
   readonly columns: NonEmpty<Key>;
   readonly references: NonEmpty<
     Pick<Column, typeof ColumnTypeId | "table" | "key" | "name">
   >;
+  readonly onDelete?: ForeignKeyAction;
+  readonly onUpdate?: ForeignKeyAction;
 }
 
 interface Index<Key extends string> {
@@ -139,9 +168,10 @@ type WriteFields<
   Update extends boolean,
 > = {
   readonly [
-    Key in KeyOf<Fields> as ColumnSetting<Options, Key> extends {
-      readonly generated: true;
-    }
+    Key in KeyOf<Fields> as ColumnSetting<
+      Options,
+      Key
+    > extends GeneratedColumnSetting
       ? never
       : Key
   ]: Update extends true
@@ -336,10 +366,10 @@ function makeColumns(
       const name = column?.name ?? columnName(key, options?.naming ?? naming);
       validateIdentifier(name);
 
-      return Object.freeze({
+      const metadata: Mutable<Column> = {
         [ColumnTypeId]: table.schema,
         default: column?.default,
-        generated: column?.generated ?? false,
+        generated: isGenerated(column),
         key,
         name,
         nullable,
@@ -354,7 +384,13 @@ function makeColumns(
               }
         ),
         table,
-      } satisfies Column);
+      };
+
+      if (column?.autoIncrement === true) {
+        metadata.autoIncrement = true;
+      }
+
+      return Object.freeze(metadata);
     }
   );
 
@@ -380,17 +416,44 @@ function makeColumns(
 const copyKeys = <T>([first, ...rest]: NonEmpty<T>) =>
   Object.freeze([first, ...rest] as const);
 
+export const validateForeignKeyReferences = (
+  columnCount: number,
+  references: readonly ForeignKey["references"][number][]
+) => {
+  const [first] = references;
+
+  if (first === undefined) {
+    throw new TypeError(
+      "Foreign keys must reference at least one target column"
+    );
+  }
+
+  if (
+    columnCount !== references.length ||
+    references.some(
+      ({ table }) =>
+        table.name !== first.table.name || table.schema !== first.table.schema
+    )
+  ) {
+    throw new TypeError(
+      "Foreign keys must reference the same number of columns in one table"
+    );
+  }
+
+  if (hasDuplicateColumnNames(references.map(({ name }) => name))) {
+    throw new TypeError(
+      "Foreign keys must reference distinct columns of the target table"
+    );
+  }
+};
+
 const makeConstraints = <Key extends string>(
   keys: ReadonlySet<string>,
   options: TableOptions<Key> | undefined
 ) => {
   const { primaryKey, foreignKeys, unique, indexes } = options ?? {};
 
-  const constraints: {
-    -readonly [
-      Property in keyof TableConstraints<Key>
-    ]: TableConstraints<Key>[Property];
-  } = {};
+  const constraints: Mutable<TableConstraints<Key>> = {};
 
   const validate = (columns: NonEmpty<Key>) => {
     if (
@@ -414,32 +477,30 @@ const makeConstraints = <Key extends string>(
 
   if (foreignKeys !== undefined) {
     constraints.foreignKeys = Object.freeze(
-      foreignKeys.map(({ columns, references }) => {
-        const [first] = references;
+      foreignKeys.map(({ columns, references, onDelete, onUpdate }) => {
+        validateForeignKeyReferences(columns.length, references);
 
         if (
-          columns.length !== references.length ||
-          references.some(
-            ({ table }) =>
-              table.name !== first.table.name ||
-              table.schema !== first.table.schema
-          )
+          (onDelete !== undefined && !isForeignKeyAction(onDelete)) ||
+          (onUpdate !== undefined && !isForeignKeyAction(onUpdate))
         ) {
-          throw new TypeError(
-            "Foreign keys must reference the same number of columns in one table"
-          );
+          throw new TypeError("Unsupported foreign key action");
         }
 
-        if (hasDuplicateColumnNames(references.map(({ name }) => name))) {
-          throw new TypeError(
-            "Foreign keys must reference distinct columns of the target table"
-          );
-        }
-
-        return Object.freeze({
+        const foreignKey: Mutable<ForeignKey<Key>> = {
           columns: validate(columns),
           references: copyKeys(references),
-        });
+        };
+
+        if (onDelete !== undefined) {
+          foreignKey.onDelete = onDelete;
+        }
+
+        if (onUpdate !== undefined) {
+          foreignKey.onUpdate = onUpdate;
+        }
+
+        return Object.freeze(foreignKey);
       })
     );
   }
@@ -563,7 +624,7 @@ function writeFields(
   for (const [key, schema] of fieldEntries(fields)) {
     const setting = settings.get(key);
 
-    if (setting?.generated !== true) {
+    if (!isGenerated(setting)) {
       entries.push([
         key,
         update || setting?.default !== undefined
@@ -588,7 +649,7 @@ function plainInsert(
   options: TableOptions | undefined
 ) {
   const hasWriteMetadata = Object.values(options?.columns ?? {}).some(
-    (column) => column?.generated === true || column?.default !== undefined
+    (column) => isGenerated(column) || column?.default !== undefined
   );
 
   if (!hasWriteMetadata) {

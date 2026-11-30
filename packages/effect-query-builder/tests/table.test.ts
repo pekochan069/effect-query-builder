@@ -312,6 +312,32 @@ test("omits generated fields, permits DB defaults on insert, and makes the updat
   });
 });
 
+test("marks an auto-increment column as generated and omits it from writes", () => {
+  const table = Table.fromSchema(
+    "posts",
+    Schema.Struct({ id: Schema.Int, title: Schema.String }),
+    {
+      columns: { id: { autoIncrement: true } },
+      primaryKey: "id",
+    }
+  );
+
+  expect(table.c.id.autoIncrement).toBe(true);
+  expect(table.c.id.generated).toBe(true);
+  expectTypeOf<Parameters<typeof table.encodeInsert>[0]>().toEqualTypeOf<{
+    readonly title: string;
+  }>();
+  expectTypeOf<Parameters<typeof table.encodeUpdate>[0]>().toEqualTypeOf<{
+    readonly title?: string;
+  }>();
+  expect(Effect.runSync(table.encodeInsert({ title: "Post" }))).toEqual({
+    title: "Post",
+  });
+  expect(Effect.runSync(table.encodeUpdate({ title: "Next" }))).toEqual({
+    title: "Next",
+  });
+});
+
 test("accepts an unnamed index and distinct composite foreign key targets", () => {
   const owners = Table.fromSchema(
     "owners",
@@ -345,6 +371,48 @@ test("accepts an unnamed index and distinct composite foreign key targets", () =
     ],
   });
 });
+
+test("retains foreign key actions in table metadata", () => {
+  const owners = Table.fromSchema("owners", Schema.Struct({ id: Schema.Int }));
+
+  const foreignKey = {
+    columns: ["ownerId"],
+    references: [owners.c.id],
+    onDelete: "SET NULL",
+    onUpdate: "CASCADE",
+  } as const;
+
+  const posts = Table.fromSchema(
+    "posts",
+    Schema.Struct({ ownerId: Schema.NullOr(Schema.Int) }),
+    { foreignKeys: [foreignKey] }
+  );
+
+  expect(posts.constraints.foreignKeys).toEqual([foreignKey]);
+});
+
+test.each(["onDelete", "onUpdate"])(
+  "rejects unsupported %s values in table metadata",
+  (key) => {
+    const owners = Table.fromSchema(
+      "owners",
+      Schema.Struct({ id: Schema.Int })
+    );
+
+    const foreignKey = {
+      columns: ["ownerId"],
+      references: [owners.c.id],
+    } as const;
+
+    Reflect.set(foreignKey, key, "DROP TABLE");
+
+    expect(() =>
+      Table.fromSchema("posts", Schema.Struct({ ownerId: Schema.Int }), {
+        foreignKeys: [foreignKey],
+      })
+    ).toThrow(TypeError);
+  }
+);
 
 test.each([
   ["empty", ""],
@@ -385,6 +453,24 @@ test("rejects repeated physical foreign key target columns", () => {
       }
     )
   ).toThrow(TypeError);
+});
+
+test("requires at least one foreign key target column", () => {
+  const owners = Table.fromSchema("owners", Schema.Struct({ id: Schema.Int }));
+
+  const foreignKey = {
+    columns: ["ownerId"],
+    references: [owners.c.id],
+  } as const;
+
+  Reflect.set(foreignKey, "columns", []);
+  Reflect.set(foreignKey, "references", []);
+
+  expect(() =>
+    Table.fromSchema("posts", Schema.Struct({ ownerId: Schema.Int }), {
+      foreignKeys: [foreignKey],
+    })
+  ).toThrow(/at least one target column/u);
 });
 
 test("requires insert fields unless their metadata guarantees omission", () => {
