@@ -189,9 +189,11 @@ type CheckProjection<
   P extends WriteProjection,
   T extends TableSource,
   D extends SqlDialect,
-> = CheckReferences<NoInfer<P>[keyof P], WriteTargetColumns<T>> &
-  CheckDialect<D & ExpressionDialect<NoInfer<P>[keyof P]>> &
-  (Extract<keyof P, symbol> extends never ? unknown : never);
+> = CheckReferences<WriteInputValues<P>, WriteTargetColumns<T>> &
+  CheckDialect<D & ExpressionDialect<WriteInputValues<P>>> &
+  (Extract<P extends unknown ? keyof P : never, symbol> extends never
+    ? unknown
+    : never);
 
 type Returning<
   K extends WriteKind,
@@ -210,7 +212,7 @@ type Returning<
         ): WriteReturn<
           K,
           T,
-          D & ReturningDialects<K, M> & ExpressionDialect<P[keyof P]>,
+          D & ReturningDialects<K, M> & ExpressionDialect<WriteInputValues<P>>,
           M,
           R,
           P,
