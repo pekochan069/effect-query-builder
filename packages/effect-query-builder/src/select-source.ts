@@ -2,6 +2,7 @@ import { Predicate, Schema } from "effect";
 import type { Effect } from "effect";
 import type { SqlConnection, Statement } from "effect/sql";
 
+import type { ExplicitDialect, NeedsExplicitDialect } from "./dialect.ts";
 import { setColumnResultSchema } from "./expression.ts";
 import type {
   Expression,
@@ -209,7 +210,8 @@ type AliasedDerived<
   Effect.Services<ReturnType<S["decodeRow"]>>,
   SourceDialect<S>,
   NonScalarKey<S>
->;
+> &
+  ExplicitDialect<NeedsExplicitDialect<S>>;
 
 export function alias<const S extends DerivedSource, const Name extends string>(
   source: S,

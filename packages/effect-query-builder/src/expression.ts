@@ -3,7 +3,7 @@ import type { SchemaAST } from "effect";
 import { Statement } from "effect/sql";
 
 import { inferColumnStorage } from "./column-storage.ts";
-import type { CheckDialect } from "./dialect.ts";
+import type { CheckDialect, ImplicitDialectExpression } from "./dialect.ts";
 import type { Expression as ExpressionNode } from "./kernel/ast.ts";
 import type { SqlDialect } from "./kernel/compile.ts";
 import { isColumn } from "./table.ts";
@@ -30,12 +30,13 @@ export interface Expression<
   readonly references: readonly Refs[];
 }
 
-type ScalarExpression = Column | Expression;
+type ScalarExpression = Column | (Expression & ImplicitDialectExpression);
 
 export type ExpressionInput = ScalarExpression | Statement.Fragment;
 
 export type PredicateInput =
-  | Expression<Schema.Constraint & { readonly Type: boolean | null }>
+  | (Expression<Schema.Constraint & { readonly Type: boolean | null }> &
+      ImplicitDialectExpression)
   | Statement.Fragment;
 
 export interface Ordering<Input extends ExpressionInput = ExpressionInput> {
@@ -264,7 +265,9 @@ export const makeExpression = <
     schema,
   });
 
-export const toExpressionNode: (value: ExpressionInput) => Node = (value) => {
+export const toExpressionNode: (value: ExpressionInput | Expression) => Node = (
+  value
+) => {
   if (isExpression(value)) {
     return value.node;
   }

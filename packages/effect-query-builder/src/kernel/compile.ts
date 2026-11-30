@@ -37,6 +37,10 @@ type CompilerToken<Raw> =
   | { readonly kind: "identifier"; readonly name: string }
   | { readonly kind: "raw"; readonly value: Raw };
 
+type JsonSubquery<Raw> = Extract<Expression<Raw>, { kind: "jsonSubquery" }>;
+
+const nestedAlias = "__eqb_nested";
+
 type ColumnQualifier =
   | { readonly kind: "unqualified" }
   | { readonly kind: "replace"; readonly from: string; readonly to: string };
@@ -64,6 +68,77 @@ export type CompileTarget =
   | SqlDialect
   | { readonly dialect: SqlDialect; readonly compatibility: "portable" }
   | { readonly dialect: "mysql"; readonly mariadbReturning: boolean };
+
+export const firstRowLimit = (limit: number | undefined) =>
+  limit === undefined || (Number.isSafeInteger(limit) && limit > 1) ? 1 : limit;
+
+const mysqlNestedOrder = <Raw>(query: SelectStatement<Raw>) => {
+  const orderBy = (query.sets?.length ?? 0) > 0 ? undefined : query.orderBy;
+
+  if (orderBy === undefined) {
+    return { orderBy, query };
+  }
+
+  const [first, ...rest] = query.projections;
+
+  const projections: [Projection<Raw>, ...Projection<Raw>[]] = [first, ...rest];
+
+  const order = orderBy.map(({ direction, expression }, index) => {
+    const projected = projections.find((projection) => {
+      const candidate = projection.expression;
+
+      return (
+        candidate === expression ||
+        (candidate.kind === "column" &&
+          expression.kind === "column" &&
+          candidate.name === expression.name &&
+          candidate.table === expression.table)
+      );
+    });
+
+    if (projected?.alias !== undefined) {
+      return { alias: projected.alias, direction };
+    }
+
+    if (query.distinct === true) {
+      throw new UnsupportedDialectClauseError(
+        "An ordered MySQL multiset with DISTINCT requires projected ORDER BY expressions"
+      );
+    }
+
+    const alias = `__eqb_nested_order_${index}`;
+    projections.push({ alias, expression });
+
+    return { alias, direction };
+  });
+
+  const sort = ({ alias, direction }: (typeof order)[number]) => ({
+    direction,
+    expression: { kind: "column" as const, name: alias },
+  });
+
+  const [head, ...tail] = order;
+
+  const ordered =
+    head === undefined ? undefined : ([sort(head), ...tail.map(sort)] as const);
+
+  return {
+    orderBy: order,
+    query: { ...query, orderBy: ordered, projections },
+  };
+};
+
+const jsonAggregates = {
+  pg: "json_agg",
+  mysql: "JSON_ARRAYAGG",
+  sqlite: "json_group_array",
+} satisfies Record<SqlDialect, string>;
+
+const jsonObjects = {
+  pg: "json_build_object",
+  mysql: "JSON_OBJECT",
+  sqlite: "json_object",
+} satisfies Record<SqlDialect, string>;
 
 class Compiler<Raw> {
   readonly #dialect: SqlDialect | undefined;
@@ -341,12 +416,6 @@ class Compiler<Raw> {
         return;
       }
 
-      case "subquery": {
-        this.#subquery(expression.query);
-
-        return;
-      }
-
       case "not": {
         this.#text("(NOT ");
         this.#expression(expression.operand);
@@ -356,9 +425,7 @@ class Compiler<Raw> {
       }
 
       case "nullCheck": {
-        this.#text("(");
-        this.#expression(expression.operand);
-        this.#text(expression.negate === true ? " IS NOT NULL)" : " IS NULL)");
+        this.#nullCheck(expression);
 
         return;
       }
@@ -403,11 +470,34 @@ class Compiler<Raw> {
         return;
       }
 
+      case "subquery": {
+        this.#subquery(expression.query);
+
+        return;
+      }
+
+      case "jsonSubquery": {
+        this.#withQualifier(undefined, () => {
+          this.#jsonSubquery(expression);
+        });
+
+        return;
+      }
+
       default: {
         const unhandled: never = expression;
         throw new TypeError(`Unsupported expression: ${String(unhandled)}`);
       }
     }
+  }
+
+  #nullCheck({
+    operand,
+    negate,
+  }: Extract<Expression<Raw>, { kind: "nullCheck" }>) {
+    this.#text("(");
+    this.#expression(operand);
+    this.#text(negate === true ? " IS NOT NULL)" : " IS NULL)");
   }
 
   #inPredicate({
@@ -590,6 +680,122 @@ class Compiler<Raw> {
     }
 
     this.#text(")");
+  }
+
+  #jsonObject(columns: JsonSubquery<Raw>["columns"]) {
+    if (this.#dialect === "pg" && columns.length > 50) {
+      this.#text("(");
+
+      for (let index = 0; index < columns.length; index += 50) {
+        if (index > 0) {
+          this.#text(" || ");
+        }
+
+        this.#jsonObjectFields(columns.slice(index, index + 50));
+        this.#text("::jsonb");
+      }
+
+      this.#text(")");
+
+      return;
+    }
+
+    this.#jsonObjectFields(columns);
+  }
+
+  #jsonObjectFields(columns: readonly JsonSubquery<Raw>["columns"][number][]) {
+    const fn = jsonObjects[this.#dialect ?? "sqlite"];
+    this.#text(`${fn}(`);
+    this.#list(columns, ({ alias, transport }) => {
+      this.#stringLiteral(alias);
+      this.#text(", ");
+      const wrap = this.#dialect === "sqlite" && transport === "json";
+
+      if (transport === "bigint") {
+        this.#text("CAST(");
+        this.#column({ kind: "column", name: alias, table: nestedAlias });
+        this.#text(this.#dialect === "mysql" ? " AS CHAR)" : " AS TEXT)");
+
+        return;
+      }
+
+      if (wrap) {
+        this.#text("json(");
+      }
+
+      this.#column({ kind: "column", name: alias, table: nestedAlias });
+
+      if (wrap) {
+        this.#text(")");
+      }
+    });
+    this.#text(")");
+  }
+
+  #jsonSubquery({ cardinality, columns, query }: JsonSubquery<Raw>) {
+    this.#requireDialect("Nested JSON projection", "pg", "sqlite", "mysql");
+
+    if (cardinality === "one") {
+      const compound = (query.sets?.length ?? 0) > 0;
+      const limit = firstRowLimit(query.limit);
+
+      this.#text("(SELECT ");
+      this.#jsonObject(columns);
+      this.#text(" FROM ");
+      this.#subquery(compound ? query : { ...query, limit });
+      this.#alias(nestedAlias);
+
+      if (compound) {
+        this.#text(" LIMIT 1");
+      }
+
+      this.#text(this.#dialect === "pg" ? ")::jsonb" : ")");
+
+      return;
+    }
+
+    const mysql = this.#dialect === "mysql";
+
+    const { orderBy, query: input } = mysql
+      ? mysqlNestedOrder(query)
+      : { orderBy: undefined, query };
+
+    const aggregate = jsonAggregates[this.#dialect ?? "sqlite"];
+
+    this.#text(mysql ? "COALESCE((SELECT " : "(SELECT ");
+
+    if (this.#dialect === "pg") {
+      this.#text("COALESCE(");
+    }
+
+    this.#text(`${aggregate}(`);
+    this.#jsonObject(columns);
+    this.#text(")");
+
+    if (orderBy !== undefined) {
+      this.#text(" OVER (ORDER BY ");
+      this.#list(orderBy, ({ alias, direction }) => {
+        this.#column({ kind: "column", name: alias, table: nestedAlias });
+        this.#text(direction === "asc" ? " ASC" : " DESC");
+      });
+      this.#text(" ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)");
+    } else if (this.#dialect === "pg") {
+      this.#text(", '[]')");
+    }
+
+    this.#text(" FROM ");
+    this.#subquery(input);
+    this.#alias(nestedAlias);
+
+    if (orderBy !== undefined) {
+      this.#text(" LIMIT 1");
+    }
+
+    if (mysql) {
+      this.#text("), JSON_ARRAY())");
+    } else {
+      this.#text(this.#dialect === "pg" ? ")::jsonb" : ")");
+    }
   }
 
   #withQualifier(qualifier: ColumnQualifier | undefined, render: () => void) {

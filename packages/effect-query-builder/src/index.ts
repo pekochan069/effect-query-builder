@@ -6,9 +6,11 @@ export type { SqlTypes } from "./column-storage.ts";
 
 export { Table } from "./table.ts";
 
+export { findByGroup, findById } from "./table-resolver.ts";
+
 export type { Column, ColumnOptions, TableOptions } from "./table.ts";
 
-export { from, withCte } from "./select.ts";
+export { from, jsonObject, multiset, withCte } from "./select.ts";
 
 export {
   add,
