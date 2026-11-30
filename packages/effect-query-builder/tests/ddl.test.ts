@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
-import { Effect, Schema } from "effect";
+import { Effect, Exit, Schema } from "effect";
 import { Reactivity } from "effect/reactivity";
 import { SqlClient, SqlError, Statement } from "effect/sql";
 
@@ -13,6 +13,29 @@ const compiler = Statement.makeCompilerSqlite();
 
 const sqliteSql = (statement: Ddl.DdlStatement) =>
   compiler.compile(statement.toFragment("sqlite"), true)[0];
+
+const makeRejectingClient = (dialect: Statement.Dialect = "sqlite") =>
+  Effect.runSync(
+    SqlClient.make({
+      acquirer: Effect.fail(
+        new SqlError.SqlError({
+          reason: new SqlError.UnknownError({
+            cause: "unexpected acquisition",
+            message: "unexpected acquisition",
+          }),
+        })
+      ),
+      compiler: Statement.makeCompiler({
+        dialect,
+        onCustom: () => ["", []],
+        onIdentifier: Statement.defaultEscape('"'),
+        onRecordUpdate: () => ["", []],
+        placeholder: () => "?",
+      }),
+      driver: `${dialect}-test`,
+      spanAttributes: [],
+    }).pipe(Effect.provide(Reactivity.layer))
+  );
 
 test("SQLite DROP TABLE leaves a same-named table in an attached schema", () => {
   using database = new Database(":memory:");
@@ -95,6 +118,72 @@ test("auto increment requires the column to be the sole primary key", () => {
   );
 });
 
+test.each([
+  ["a different column", ["otherId"]],
+  ["a composite key", ["id", "otherId"]],
+] as const)("auto increment rejects %s as its primary key", (_, primaryKey) => {
+  const items = Table.fromSchema(
+    "items",
+    Schema.Struct({ id: Schema.Int, otherId: Schema.Int }),
+    { columns: { id: { autoIncrement: true } }, primaryKey }
+  );
+
+  expect(() => Ddl.createTable(items).toFragment("pg")).toThrow(
+    "An autoIncrement column must be the sole primary key"
+  );
+});
+
+test("auto increment rejects an explicit default", () => {
+  const items = Table.fromSchema("items", Schema.Struct({ id: Schema.Int }), {
+    columns: { id: { autoIncrement: true, default: "1" } },
+    primaryKey: "id",
+  });
+
+  expect(() => Ddl.createTable(items).toFragment("pg")).toThrow(
+    "An autoIncrement column cannot have an explicit default"
+  );
+});
+
+test.each(["pg", "sqlite", "mysql"] as const)(
+  "%s auto increment rejects a noninteger SQL type",
+  (dialect) => {
+    const items = Table.fromSchema("items", Schema.Struct({ id: Schema.Int }), {
+      columns: { id: { autoIncrement: true, sqlType: "TEXT" } },
+      primaryKey: "id",
+    });
+
+    expect(() => Ddl.createTable(items).toFragment(dialect)).toThrow(
+      `An autoIncrement column requires an integer SQL type on ${dialect}`
+    );
+  }
+);
+
+test.each([
+  ["pg", "SMALLINT", '"id" SMALLSERIAL NOT NULL'],
+  ["pg", "BIGINT", '"id" BIGSERIAL NOT NULL'],
+  ["mysql", "BIGINT UNSIGNED", "`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT"],
+  [
+    "mysql",
+    "SMALLINT(5) UNSIGNED ZEROFILL",
+    "`id` SMALLINT(5) UNSIGNED ZEROFILL NOT NULL AUTO_INCREMENT",
+  ],
+] as const)(
+  "%s auto increment renders the identity type for %s",
+  (dialect, sqlType, expected) => {
+    const items = Table.fromSchema("items", Schema.Struct({ id: Schema.Int }), {
+      columns: { id: { autoIncrement: true, sqlType } },
+      primaryKey: "id",
+    });
+
+    const [sql] = compiler.compile(
+      Ddl.createTable(items).toFragment(dialect),
+      true
+    );
+
+    expect(sql).toContain(expected);
+  }
+);
+
 test("CREATE and DROP TABLE existence clauses are opt-in", () => {
   const items = Table.fromSchema("items", Schema.Struct({ id: Schema.Int }));
 
@@ -174,6 +263,29 @@ test.each([
   }
 );
 
+test("SQLite CREATE INDEX permits duplicate values by default", () => {
+  using database = new Database(":memory:");
+
+  const items = Table.fromSchema(
+    "items",
+    Schema.Struct({ slug: Schema.String })
+  );
+
+  const index = Ddl.createIndex(items, {
+    columns: [items.c.slug],
+    name: "items_slug",
+  });
+
+  expect(sqliteSql(index)).toBe(
+    'CREATE INDEX "main"."items_slug" ON "items" ("slug")'
+  );
+  database.run(sqliteSql(Ddl.createTable(items)));
+  database.run(sqliteSql(index));
+  expect(
+    database.query("INSERT INTO items VALUES ('a'), ('a') RETURNING slug").all()
+  ).toEqual([{ slug: "a" }, { slug: "a" }]);
+});
+
 test.each([
   [
     "pg",
@@ -237,6 +349,35 @@ test("typed ALTER columns render their physical names and data types", () => {
   ]);
 });
 
+test.each([
+  [
+    "pg",
+    'ALTER TABLE "data.part"."re""cord`s" ADD COLUMN "id" SERIAL NOT NULL PRIMARY KEY',
+  ],
+  [
+    "mysql",
+    'ALTER TABLE `data.part`.`re"cord``s` ADD COLUMN `id` INTEGER NOT NULL AUTO_INCREMENT PRIMARY KEY',
+  ],
+] as const)(
+  "%s ALTER adds an auto increment column as its primary key",
+  (dialect, expected) => {
+    const statement = Ddl.alterTable(records).addColumn(records.c.id);
+
+    expect(compiler.compile(statement.toFragment(dialect), true)).toEqual([
+      expected,
+      [],
+    ]);
+  }
+);
+
+test("SQLite ALTER rejects adding an auto increment column", () => {
+  const statement = Ddl.alterTable(records).addColumn(records.c.id);
+
+  expect(() => statement.toFragment("sqlite")).toThrow(
+    "SQLite does not support adding an autoIncrement column with ALTER TABLE"
+  );
+});
+
 test("ALTER adds named PostgreSQL constraints and drops each MySQL constraint kind", () => {
   const alter = Ddl.alterTable(records);
 
@@ -296,22 +437,64 @@ test("ALTER adds named PostgreSQL constraints and drops each MySQL constraint ki
   ]);
 });
 
-test("unsupported SQLite constraints and missing column types fail as SQL errors before acquiring a connection", () => {
-  const client = Effect.runSync(
-    SqlClient.make({
-      acquirer: Effect.fail(
-        new SqlError.SqlError({
-          reason: new SqlError.UnknownError({
-            cause: "unexpected acquisition",
-            message: "unexpected acquisition",
-          }),
-        })
-      ),
-      compiler,
-      driver: "sqlite-test",
-      spanAttributes: [],
-    }).pipe(Effect.provide(Reactivity.layer))
+test("PostgreSQL ALTER drops a constraint by its quoted name", () => {
+  const statement = Ddl.alterTable(records).dropConstraint({
+    kind: "unique",
+    name: 'slug"key',
+  });
+
+  expect(compiler.compile(statement.toFragment("pg"), true)).toEqual([
+    'ALTER TABLE "data.part"."re""cord`s" DROP CONSTRAINT "slug""key"',
+    [],
+  ]);
+});
+
+test("MySQL rejects the SET DEFAULT foreign key action accepted by PostgreSQL", () => {
+  const child = Table.fromSchema(
+    "child",
+    Schema.Struct({ ownerId: Schema.Int }),
+    {
+      foreignKeys: [
+        {
+          columns: ["ownerId"],
+          onDelete: "SET DEFAULT",
+          references: [owners.c.id],
+        },
+      ],
+    }
   );
+
+  const statement = Ddl.createTable(child);
+  const [sql] = compiler.compile(statement.toFragment("pg"), true);
+
+  expect(sql).toContain(
+    'REFERENCES "data.part"."owners" ("owner_pk") ON DELETE SET DEFAULT'
+  );
+  expect(() => statement.toFragment("mysql")).toThrow(
+    "Unsupported ON DELETE foreign key action on mysql"
+  );
+});
+
+test("ALTER rejects an unrecognized foreign key action", () => {
+  const constraint = {
+    columns: [records.c.ownerId],
+    kind: "foreignKey",
+    name: "records_owner_fk",
+    onUpdate: "CASCADE",
+    references: [owners.c.id],
+  } as const;
+
+  Reflect.set(constraint, "onUpdate", "INVALID");
+
+  const statement = Ddl.alterTable(records).addConstraint(constraint);
+
+  expect(() => statement.toFragment("pg")).toThrow(
+    "Unsupported ON UPDATE foreign key action on pg"
+  );
+});
+
+test("unsupported SQLite constraints and missing column types fail as SQL errors before acquiring a connection", () => {
+  const client = makeRejectingClient();
 
   const unknownStorage = Table.fromSchema(
     "opaque",
@@ -348,6 +531,88 @@ test("unsupported SQLite constraints and missing column types fail as SQL errors
     "No SQL type for opaque.payload on sqlite; set its sqlType",
   ]);
 });
+
+test("DDL reports an unsupported SQL driver before acquiring a connection", () => {
+  const client = makeRejectingClient("mssql");
+
+  const execution = Effect.runSyncExit(
+    Effect.provideService(Ddl.createTable(records), SqlClient.SqlClient, client)
+  );
+
+  expect(Exit.findError(execution)).toMatchObject({
+    _tag: "Success",
+    success: {
+      _tag: "SqlError",
+      reason: {
+        message: "CREATE TABLE is unsupported by this SQL driver",
+        operation: "CREATE TABLE",
+      },
+    },
+  });
+});
+
+test.each([
+  [
+    "repeated index columns",
+    () =>
+      Ddl.createIndex(records, {
+        columns: [records.c.slug, records.c.slug],
+        name: "slug_index",
+      }),
+    "CREATE INDEX",
+    "DDL requires at least one column and no repeated columns",
+  ],
+  [
+    "an empty schema",
+    () => Ddl.createTable(Table.fromSchema("empty", Schema.Struct({}))),
+    "CREATE TABLE",
+    "CREATE TABLE requires at least one column",
+  ],
+  [
+    "an empty column name",
+    () => Ddl.alterTable(records).renameColumn(records.c.slug, ""),
+    "ALTER TABLE",
+    "SQL identifiers must be non-empty and contain no NUL",
+  ],
+  [
+    "mismatched foreign key columns",
+    () =>
+      Ddl.alterTable(records).addConstraint({
+        columns: [records.c.ownerId, records.c.slug],
+        kind: "foreignKey",
+        name: "records_owner_fk",
+        references: [owners.c.id],
+      }),
+    "ALTER TABLE",
+    "Foreign keys must reference the same number of columns in one table",
+  ],
+  [
+    "an aliased table",
+    () =>
+      // @ts-expect-error The runtime guard protects untyped consumers.
+      Ddl.dropTable(alias(records, "record_alias")),
+    "DROP TABLE",
+    "DDL requires an unaliased table definition",
+  ],
+] as const)(
+  "DDL rejects %s before acquiring a connection",
+  (_, prepare, operation, message) => {
+    const statement = prepare();
+
+    expect(() => statement.toFragment("pg")).toThrow(TypeError);
+
+    const client = makeRejectingClient("pg");
+
+    const execution = Effect.runSyncExit(
+      Effect.provideService(statement, SqlClient.SqlClient, client)
+    );
+
+    expect(Exit.findError(execution)).toMatchObject({
+      _tag: "Success",
+      success: { _tag: "SqlError", reason: { message, operation } },
+    });
+  }
+);
 
 test("SQLite rejects foreign keys between attached schemas that only differ by non-ASCII case", () => {
   const parent = Table.fromSchema(
