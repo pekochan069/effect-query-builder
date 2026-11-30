@@ -10,6 +10,7 @@ import {
   raw,
   Table,
   update,
+  withCte,
 } from "effect-query-builder";
 import * as mysql from "effect-query-builder/mysql";
 import * as pg from "effect-query-builder/pg";
@@ -213,6 +214,62 @@ export const rejectedReturningProjections = (
   deleteFrom(accounts).returning(symbol);
   // @ts-expect-error Every projection branch must support a common dialect.
   deleteFrom(accounts).returning(mixedDialects);
+};
+
+export const checkConditionalInsertSelect = (flag: boolean) => {
+  const required = { id: shadow.c.id, label: shadow.c.label };
+  const count = { ...required, count: shadow.c.count };
+  const extra = { ...required, extra: shadow.c.count };
+  const textCount = { ...required, count: shadow.c.label };
+
+  const withoutCount = from(shadow).select(required);
+  const withCount = from(shadow).select(count);
+  const withExtra = from(shadow).select(extra);
+  const withTextCount = from(shadow).select(textCount);
+
+  const insert = insertInto(optionalCounts);
+
+  insert.fromSelect(flag ? withoutCount : withCount);
+  // @ts-expect-error Every SELECT branch must project only destination columns.
+  insert.fromSelect(flag ? withoutCount : withExtra);
+  // @ts-expect-error Every SELECT branch must match its destination encodings.
+  insert.fromSelect(flag ? withoutCount : withTextCount);
+};
+
+type RequiredInsertProjection = Pick<typeof shadow.c, "id" | "label">;
+
+export const checkConditionalInsertProjection = (
+  count:
+    | RequiredInsertProjection
+    | (RequiredInsertProjection & { count: typeof shadow.c.count }),
+  extra:
+    | RequiredInsertProjection
+    | (RequiredInsertProjection & { extra: typeof shadow.c.count }),
+  textCount:
+    | RequiredInsertProjection
+    | (RequiredInsertProjection & { count: typeof shadow.c.label }),
+  outerCount:
+    | RequiredInsertProjection
+    | (RequiredInsertProjection & { count: typeof scoped.c.count })
+) => {
+  const insert = insertInto(optionalCounts);
+  const countProjection = from(shadow).select<typeof count>(count);
+  const extraProjection = from(shadow).select<typeof extra>(extra);
+  const textCountProjection = from(shadow).select<typeof textCount>(textCount);
+
+  const outerCountProjection = from(shadow)
+    .leftJoin(scoped, eq(shadow.c.id, scoped.c.id))
+    .select<typeof outerCount>(outerCount);
+
+  insert.fromSelect(countProjection);
+  // @ts-expect-error Every projection branch must project only destination columns.
+  insert.fromSelect(extraProjection);
+  // @ts-expect-error Every projection branch must match its destination encodings.
+  insert.fromSelect(textCountProjection);
+  // @ts-expect-error An outer-joined column is nullable when it is projected.
+  insert.fromSelect(outerCountProjection);
+  // @ts-expect-error A SELECT must project at least one column.
+  insert.fromSelect(withCte("source", from(shadow)));
 };
 
 export const rejectedWrites = () => {
