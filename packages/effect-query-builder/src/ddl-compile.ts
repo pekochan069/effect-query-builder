@@ -1,5 +1,6 @@
 import { Predicate } from "effect";
 
+import { isSolePrimaryKey, renderDefaultClause } from "./ddl-invariants.ts";
 import type { QualifiedName } from "./kernel/ast.ts";
 import type { SqlDialect } from "./kernel/compile.ts";
 import { quoteWithDoubledDelimiter } from "./kernel/invariants.ts";
@@ -163,7 +164,7 @@ export const renderColumn = (
   const type = columnType(column, dialect);
 
   if (column.autoIncrement) {
-    if (key.length !== 1 || key[0] !== column.key) {
+    if (!isSolePrimaryKey(key, column.key)) {
       throw new DdlInputError(
         "An autoIncrement column must be the sole primary key"
       );
@@ -172,7 +173,10 @@ export const renderColumn = (
     return autoIncrementColumn(column, type, dialect);
   }
 
-  if (column.default?.trim() === "") {
+  const dbDefault =
+    column.default === undefined ? "" : renderDefaultClause(column.default);
+
+  if (column.default !== undefined && dbDefault === "") {
     throw new DdlInputError(
       `Default SQL expression for ${column.table.name}.${column.key} must not be empty`
     );
@@ -180,9 +184,6 @@ export const renderColumn = (
 
   const notNull =
     column.nullable && !key.includes(column.key) ? "" : " NOT NULL";
-
-  const dbDefault =
-    column.default === undefined ? "" : ` DEFAULT ${column.default}`;
 
   return `${quoteIdentifier(column.name, dialect)} ${type}${notNull}${dbDefault}`;
 };
