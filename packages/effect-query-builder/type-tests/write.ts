@@ -185,6 +185,36 @@ export type PgFiltered = Verify<
   Types.Equals<Parameters<typeof pgFiltered.compile>[0], "pg">
 >;
 
+const labelProjection = { label: accounts.c.label };
+const pgProjection = { matches: pgOnly };
+const sqliteProjection = { jsonType: sqlite.jsonType(accounts.c.label) };
+const foreignProjection = { foreignId: shadow.c.id };
+const symbolProjection = { [Symbol("label")]: accounts.c.label };
+
+const returningWithPgProjection = (
+  projection: typeof labelProjection | typeof pgProjection
+) => deleteFrom(accounts).returning(projection);
+
+export type PgProjectionDialect = Verify<
+  Types.Equals<
+    Parameters<ReturnType<typeof returningWithPgProjection>["compile"]>[0],
+    "pg"
+  >
+>;
+
+export const rejectedReturningProjections = (
+  foreign: typeof labelProjection | typeof foreignProjection,
+  symbol: typeof labelProjection | typeof symbolProjection,
+  mixedDialects: typeof pgProjection | typeof sqliteProjection
+) => {
+  // @ts-expect-error Every projection branch must reference only the write target.
+  deleteFrom(accounts).returning(foreign);
+  // @ts-expect-error A projection branch cannot use symbol keys.
+  deleteFrom(accounts).returning(symbol);
+  // @ts-expect-error Every projection branch must support a common dialect.
+  deleteFrom(accounts).returning(mixedDialects);
+};
+
 export const rejectedWrites = () => {
   // @ts-expect-error Branded inputs cannot be replaced by unbranded numbers.
   insertInto(accounts).values({ ...item, id: 2 });
