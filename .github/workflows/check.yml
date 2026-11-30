@@ -62,7 +62,7 @@ jobs:
         env:
           TZ: America/Los_Angeles
           EQB_TEST_POSTGRES_URL: postgres://eqb:eqb@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/eqb
-          EQB_TEST_MYSQL_URL: mysql://eqb:eqb@127.0.0.1:${{ job.services.mysql.ports['3306'] }}/eqb
+          EQB_TEST_MYSQL_URL: mysql://eqb:eqb@127.0.0.1:${{ job.services.mysql.ports['3306'] }}/eqb?sslmode=require
       - run: npm install --global lemmascript@0.6.14
       - run: lsc check --backend=dafny
       - name: Check Dafny artifacts for drift
