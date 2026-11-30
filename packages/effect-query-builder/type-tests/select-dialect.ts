@@ -4,7 +4,7 @@ import { and, desc, eq, from, select, Table } from "effect-query-builder";
 import * as mysql from "effect-query-builder/mysql";
 import * as pg from "effect-query-builder/pg";
 import * as sqlite from "effect-query-builder/sqlite";
-import type { SqlClient } from "effect/sql";
+import type { SqlClient, Statement } from "effect/sql";
 
 const documents = Table.fromSchema(
   "documents",
@@ -56,6 +56,58 @@ export const checkDialectTypes = () => {
   mysql.from(pgQuery.as("pg_documents"));
   // @ts-expect-error A PostgreSQL expression narrows a portable SELECT to PostgreSQL.
   pgQuery.compile("mysql");
+};
+
+const takeFragment = (fragment: Statement.Fragment) => fragment;
+
+export const checkFragmentDialect = () => {
+  const portable = from(documents);
+  const scoped = pg.from(documents);
+  const joined = portable.fullJoin(folders, eq(documents.c.id, folders.c.id));
+  const distinct = portable.distinctOn(documents.c.id);
+  const locked = portable.forUpdate();
+
+  const projected = portable.select({
+    label: pg.jsonbText(documents.c.payload, "label"),
+  });
+
+  takeFragment(portable);
+  takeFragment(portable.toFragment());
+  takeFragment(portable.toFragment("sqlite"));
+  takeFragment(scoped.toFragment("pg"));
+  pgQuery.toFragment("pg");
+  joined.toFragment("sqlite");
+  distinct.toFragment("pg");
+  locked.toFragment("mysql");
+  projected.toFragment("pg");
+
+  // @ts-expect-error A scoped SELECT is not a dialect-independent fragment.
+  takeFragment(scoped);
+  // @ts-expect-error A predicate can narrow dialect compatibility.
+  takeFragment(pgQuery);
+  // @ts-expect-error FULL OUTER JOIN narrows dialect compatibility.
+  takeFragment(joined);
+  // @ts-expect-error DISTINCT ON narrows dialect compatibility.
+  takeFragment(distinct);
+  // @ts-expect-error FOR UPDATE narrows dialect compatibility.
+  takeFragment(locked);
+  // @ts-expect-error A projection alone can narrow dialect compatibility.
+  takeFragment(projected);
+
+  // @ts-expect-error Scoped queries require an explicit dialect.
+  scoped.toFragment();
+  // @ts-expect-error Predicates that narrow the dialect require an explicit dialect.
+  pgQuery.toFragment();
+  // @ts-expect-error FULL OUTER JOIN requires an explicit dialect.
+  joined.toFragment();
+  // @ts-expect-error DISTINCT ON requires an explicit dialect.
+  distinct.toFragment();
+  // @ts-expect-error FOR UPDATE requires an explicit dialect.
+  locked.toFragment();
+  // @ts-expect-error Dialect-specific projections require an explicit dialect.
+  projected.toFragment();
+  // @ts-expect-error The requested dialect must support the projection.
+  projected.toFragment("sqlite");
 };
 
 const jsonRows = Table.fromSchema(
