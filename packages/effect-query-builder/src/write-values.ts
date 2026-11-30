@@ -76,7 +76,7 @@ const writeParameter = <T>(value: T) =>
 const hasWriteValue = (value: unknown): value is SqlValueInput =>
   isColumn(value) || isExpression(value);
 
-export const assertWriteReferences = (
+export const checkWriteReferences = (
   input: SqlValueInput | Statement.Fragment,
   target: TableSource | undefined
 ) => {
@@ -84,17 +84,18 @@ export const assertWriteReferences = (
     ? input.references
     : [input].filter(isColumn);
 
-  for (const column of references) {
-    if (
+  const foreignColumn = references.find(
+    (column) =>
       target === undefined ||
       !Object.hasOwn(target.c, column.key) ||
       target.c[column.key] !== column
-    ) {
-      throw new WriteInputError({
-        message: `Column ${column.table.name}.${column.name} is outside the write scope`,
+  );
+
+  return foreignColumn === undefined
+    ? undefined
+    : new WriteInputError({
+        message: `Column ${foreignColumn.table.name}.${foreignColumn.name} is outside the write scope`,
       });
-    }
-  }
 };
 
 const isOptionalEncodedField = (field: Schema.Constraint) =>
@@ -129,17 +130,13 @@ export const encodeWriteRow = (
       }
 
       if (hasWriteValue(value)) {
-        try {
-          assertWriteReferences(
-            value,
-            variant === "update" ? table : undefined
-          );
-        } catch (error) {
-          if (error instanceof WriteInputError) {
-            return yield* error;
-          }
+        const error = checkWriteReferences(
+          value,
+          variant === "update" ? table : undefined
+        );
 
-          throw error;
+        if (error !== undefined) {
+          return yield* error;
         }
 
         expressions.set(key, toExpressionNode(value));

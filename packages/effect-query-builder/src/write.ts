@@ -45,7 +45,7 @@ import type { OperandDialect, QueryOperand } from "./select.ts";
 import { isColumn } from "./table.ts";
 import type { Column, RowSchema, TableSource } from "./table.ts";
 import {
-  assertWriteReferences,
+  checkWriteReferences,
   encodeWriteRow,
   requiredWriteKeys,
   WriteInputError,
@@ -785,7 +785,11 @@ class Write extends Effectable.Class<
       ? input(this.#state.target)
       : input;
 
-    assertWriteReferences(value, this.#state.target);
+    const error = checkWriteReferences(value, this.#state.target);
+
+    if (error !== undefined) {
+      return this.#fail(error);
+    }
 
     const predicate = toExpressionNode(value);
 
@@ -809,17 +813,25 @@ class Write extends Effectable.Class<
     if (!isSource(selection)) {
       for (const item of Object.values(selection)) {
         if (!isColumn(item) && !isExpression(item)) {
-          throw new WriteInputError({
-            message: "RETURNING requires columns or typed SQL expressions",
-          });
+          return this.#fail(
+            new WriteInputError({
+              message: "RETURNING requires columns or typed SQL expressions",
+            })
+          );
         }
 
-        assertWriteReferences(item, target);
+        const error = checkWriteReferences(item, target);
+
+        if (error !== undefined) {
+          return this.#fail(error);
+        }
       }
     } else if (target !== selection) {
-      throw new WriteInputError({
-        message: "RETURNING requires the write target",
-      });
+      return this.#fail(
+        new WriteInputError({
+          message: "RETURNING requires the write target",
+        })
+      );
     }
 
     return new Write({
@@ -831,6 +843,10 @@ class Write extends Effectable.Class<
         false
       ),
     });
+  }
+
+  #fail(error: WriteInputError) {
+    return new Write({ ...this.#state, build: Effect.fail(error) });
   }
 
   #render<A>(
