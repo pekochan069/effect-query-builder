@@ -37,6 +37,22 @@ const makeRejectingClient = (dialect: Statement.Dialect = "sqlite") =>
     }).pipe(Effect.provide(Reactivity.layer))
   );
 
+const expectDdlError = (
+  statement: Ddl.DdlStatement,
+  client: SqlClient.SqlClient,
+  operation: string,
+  message: string
+) => {
+  const execution = Effect.runSyncExit(
+    Effect.provideService(statement, SqlClient.SqlClient, client)
+  );
+
+  expect(Exit.findError(execution)).toMatchObject({
+    _tag: "Success",
+    success: { _tag: "SqlError", reason: { message, operation } },
+  });
+};
+
 test("SQLite DROP TABLE leaves a same-named table in an attached schema", () => {
   using database = new Database(":memory:");
 
@@ -152,15 +168,17 @@ test.each([
     columns: { id: { default: defaultExpression } },
   });
 
-  const statements = [
-    Ddl.createTable(items),
-    Ddl.alterTable(items).addColumn(items.c.id),
-  ];
+  const client = makeRejectingClient();
+  const message = "Default SQL expression for items.id must not be empty";
 
-  for (const statement of statements) {
-    expect(() => statement.toFragment("sqlite")).toThrow(
-      "Default SQL expression for items.id must not be empty"
-    );
+  const statements = [
+    ["CREATE TABLE", Ddl.createTable(items)],
+    ["ALTER TABLE", Ddl.alterTable(items).addColumn(items.c.id)],
+  ] as const;
+
+  for (const [operation, statement] of statements) {
+    expect(() => statement.toFragment("sqlite")).toThrow(message);
+    expectDdlError(statement, client, operation, message);
   }
 });
 
@@ -553,22 +571,12 @@ test("unsupported SQLite constraints and missing column types fail as SQL errors
 });
 
 test("DDL reports an unsupported SQL driver before acquiring a connection", () => {
-  const client = makeRejectingClient("mssql");
-
-  const execution = Effect.runSyncExit(
-    Effect.provideService(Ddl.createTable(records), SqlClient.SqlClient, client)
+  expectDdlError(
+    Ddl.createTable(records),
+    makeRejectingClient("mssql"),
+    "CREATE TABLE",
+    "CREATE TABLE is unsupported by this SQL driver"
   );
-
-  expect(Exit.findError(execution)).toMatchObject({
-    _tag: "Success",
-    success: {
-      _tag: "SqlError",
-      reason: {
-        message: "CREATE TABLE is unsupported by this SQL driver",
-        operation: "CREATE TABLE",
-      },
-    },
-  });
 });
 
 test.each([
@@ -621,16 +629,7 @@ test.each([
 
     expect(() => statement.toFragment("pg")).toThrow(TypeError);
 
-    const client = makeRejectingClient("pg");
-
-    const execution = Effect.runSyncExit(
-      Effect.provideService(statement, SqlClient.SqlClient, client)
-    );
-
-    expect(Exit.findError(execution)).toMatchObject({
-      _tag: "Success",
-      success: { _tag: "SqlError", reason: { message, operation } },
-    });
+    expectDdlError(statement, makeRejectingClient("pg"), operation, message);
   }
 );
 
@@ -661,9 +660,11 @@ test("CREATE TABLE rejects foreign keys to query aliases", () => {
     { foreignKeys: [{ columns: ["parentId"], references: [ownerAlias.c.id] }] }
   );
 
-  expect(() => Ddl.createTable(child).toFragment("pg")).toThrow(
-    "Foreign keys must reference columns from a table definition"
-  );
+  const statement = Ddl.createTable(child);
+  const message = "Foreign keys must reference columns from a table definition";
+
+  expect(() => statement.toFragment("pg")).toThrow(message);
+  expectDdlError(statement, makeRejectingClient("pg"), "CREATE TABLE", message);
 });
 
 test("ALTER TABLE rejects foreign keys to derived query tables", () => {
@@ -676,9 +677,10 @@ test("ALTER TABLE rejects foreign keys to derived query tables", () => {
     references: [derivedOwners.c.id],
   });
 
-  expect(() => statement.toFragment("pg")).toThrow(
-    "Foreign keys must reference columns from a table definition"
-  );
+  const message = "Foreign keys must reference columns from a table definition";
+
+  expect(() => statement.toFragment("pg")).toThrow(message);
+  expectDdlError(statement, makeRejectingClient("pg"), "ALTER TABLE", message);
 });
 
 test("DDL rejects stale columns with the same logical key and table name", () => {
