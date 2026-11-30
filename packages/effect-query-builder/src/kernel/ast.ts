@@ -1,5 +1,7 @@
 type NonEmpty<T> = readonly [T, ...T[]];
 
+export type JsonProjectionTransport = "bigint" | "date" | "json";
+
 export interface QualifiedName {
   readonly name: string;
   readonly schema?: string;
@@ -101,6 +103,15 @@ export type Expression<Raw = never> =
   | {
       readonly kind: "subquery";
       readonly query: SelectStatement<Raw>;
+    }
+  | {
+      readonly kind: "jsonSubquery";
+      readonly cardinality: "many" | "one";
+      readonly query: SelectStatement<Raw>;
+      readonly columns: NonEmpty<{
+        readonly alias: string;
+        readonly transport?: JsonProjectionTransport;
+      }>;
     };
 
 export type Relation<Raw = never> =

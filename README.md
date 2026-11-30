@@ -2,6 +2,81 @@
 
 A query builder for Effect SQL. The compiler kernel emits SQL and bind values for PostgreSQL, SQLite, and MySQL without opening a connection.
 
+## Nested relations
+
+Put `multiset(query)` or `jsonObject(query)` in a SELECT projection to fetch parent and child rows in one SQL statement. Pass a second predicate to correlate the child with the current parent. The predicate is applied before the child is ordered and paginated. Use distinct table aliases when both queries refer to the same table. Wrap a compound child query with `.as()` and `from()` before correlating it.
+
+```ts
+import { Schema } from "effect";
+import {
+  desc,
+  eq,
+  from,
+  jsonObject,
+  multiset,
+  Table,
+} from "effect-query-builder";
+
+const authors = Table.fromSchema("authors", Schema.Struct({ id: Schema.Int }));
+const posts = Table.fromSchema(
+  "posts",
+  Schema.Struct({ authorId: Schema.Int, id: Schema.Int, title: Schema.String })
+);
+
+const authorPosts = from(posts)
+  .select({ id: posts.c.id, title: posts.c.title })
+  .orderBy(desc(posts.c.id));
+const matchAuthor = eq(posts.c.authorId, authors.c.id);
+
+const query = from(authors).select({
+  id: authors.c.id,
+  latest: jsonObject(authorPosts, matchAuthor),
+  posts: multiset(authorPosts.limit(3), matchAuthor),
+});
+```
+
+`multiset` returns an empty array when the child query has no rows. `jsonObject` returns the first child row or `null`, including when the child has `LIMIT 0`. Child projections use their existing Effect Schema decoders at every level. A native SQL timestamp without a time zone decodes as UTC for `Schema.Date`. For binary columns, project a JSON-compatible text value and use a matching codec such as `Schema.Uint8ArrayFromHex`. SQLite rejects raw BLOB values in JSON objects. [SQLite JSON functions](https://www.sqlite.org/json1.html#jobj)
+
+On PostgreSQL, SQLite, and MySQL, the child's `ORDER BY` determines array order and `LIMIT` bounds the rows included in the array. Add a unique tie-breaker to `ORDER BY` when you need stable ordering among equal sort keys. With no `ORDER BY`, row order is unspecified. Correlated derived tables require MySQL 8.0.14 or newer. For an ordered MySQL `DISTINCT` child, include its sort expressions in the child projection. Reuse the same expression in the projection and in `orderBy` when the sort key is computed. [MySQL derived tables](https://dev.mysql.com/doc/refman/8.0/en/derived-tables.html)
+
+Use `.toFragment(dialect)` to interpolate a query that contains a nested projection into an Effect SQL template.
+
+## Batched lookups
+
+Create a resolver once and reuse it for concurrent lookups. `findById(table, key)` and `findByGroup(table, key)` use the column schema to encode request values and the table schema to decode rows.
+
+```ts
+import { Effect } from "effect";
+import { findById } from "effect-query-builder";
+import { SqlResolver } from "effect/sql";
+
+// Reuse the posts table from the nested relations example.
+const postsById = findById(posts, "id");
+const loadPosts = Effect.forEach([3, 1, 2], SqlResolver.request(postsById), {
+  concurrency: "unbounded",
+});
+```
+
+Use `.toResolver()` to batch a SELECT with its own filters or projection.
+
+```ts
+import { Schema } from "effect";
+import { from, inArray } from "effect-query-builder";
+
+const titlesById = from(posts)
+  .select({ id: posts.c.id, title: posts.c.title })
+  .toResolver({
+    mode: "findById",
+    request: Schema.Int,
+    batch: (base, ids) => base.where(inArray(posts.c.id, ids)),
+    resultId: (row) => row.id,
+  });
+```
+
+The batch callback receives schema-encoded request values. The `findById` mode matches rows by `resultId`. The `grouped` mode uses `requestGroupKey` and `resultGroupKey` to match each request to one or more rows. Both modes fail a missing lookup with `NoSuchElementError`. The `ordered` mode expects one row per request in the same order as the encoded requests.
+
+Effect batches concurrent requests to the same resolver by default. The library requires Effect 4.0.7 or newer for transaction isolation when the batch query supplies its own SQL client. A resolver keeps requests inside `sql.withTransaction` in a separate batch from requests outside it. Use separate resolver instances for separate databases or tenant contexts.
+
 ## Write queries
 
 Build writes with `insertInto(table).values(rowOrRows)`, `update(table).set(patch)`, and `deleteFrom(table)`. Use `.where(predicate)` on updates and deletes. Writes are Effects that use `SqlClient`. Running `.compile(dialect)` as an Effect encodes the inputs and returns SQL and binds without a client.
@@ -41,6 +116,8 @@ bun run check-types
 bun run check
 bun test
 ```
+
+The nested relation integration test always runs on SQLite. Set `EQB_TEST_POSTGRES_URL` and `EQB_TEST_MYSQL_URL` to a PostgreSQL and MySQL test database to run the same cases on those engines with `bun test`. The test creates temporary tables on its own connection.
 
 ## Verify the compiler kernel
 

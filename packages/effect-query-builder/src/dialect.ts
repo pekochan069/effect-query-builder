@@ -10,6 +10,22 @@ export type CheckDialect<D extends SqlDialect> = [D] extends [never]
   ? never
   : unknown;
 
+declare const explicitDialect: unique symbol;
+
+export type NeedsExplicitDialect<T> = T extends unknown
+  ? typeof explicitDialect extends keyof T
+    ? true
+    : false
+  : never;
+
+export type ExplicitDialect<Needed extends boolean> = true extends Needed
+  ? { readonly [explicitDialect]?: true }
+  : unknown;
+
+export interface ImplicitDialectExpression {
+  readonly [explicitDialect]?: never;
+}
+
 export const getClientDialect = (client: SqlClient.SqlClient) =>
   client.onDialectOrElse({
     mysql: () => "mysql" as const,

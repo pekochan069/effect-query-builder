@@ -16,6 +16,8 @@ import {
   eq,
   from,
   gt,
+  jsonObject,
+  multiset,
   raw,
   select,
   Table,
@@ -566,4 +568,181 @@ test("groups, applies HAVING, and asserts the selected type", () => {
   expect(
     Effect.runSync(query.pipe(Effect.provideService(SqlClient.SqlClient, sql)))
   ).toEqual([{ name: "Ada", records: 2 }]);
+});
+
+test("loads ordered limited children and optional objects in one SQLite statement", () => {
+  using database = new Database(":memory:");
+  let statements = 0;
+
+  const sql = fixture(database, () => {
+    statements += 1;
+  });
+
+  database.run(`CREATE TABLE entries (
+    id INTEGER NOT NULL, personId INTEGER NOT NULL, position INTEGER NOT NULL,
+    published TEXT NOT NULL, note TEXT
+  )`);
+  database.run(`INSERT INTO entries VALUES
+    (10, 1, 10, '2026-01-01T00:00:00Z', 'first'),
+    (12, 1, 30, '2026-01-03T00:00:00Z', NULL),
+    (11, 1, 20, '2026-01-02T00:00:00Z', 'middle'),
+    (13, 2, 100, '2026-01-04T00:00:00Z', 'other')`);
+
+  const EntryId = Schema.Int.pipe(Schema.brand("EntryId"));
+
+  const entries = Table.fromSchema(
+    "entries",
+    Schema.Struct({
+      id: EntryId,
+      note: Schema.OptionFromNullOr(Schema.String),
+      personId: Schema.Int,
+      position: Schema.Int,
+      published: Schema.DateFromString,
+    })
+  );
+
+  const correlation = eq(entries.c.personId, people.c.id);
+
+  const ordered = from(entries)
+    .where(gt(entries.c.id, 9))
+    .select({
+      id: entries.c.id,
+      note: entries.c.note,
+      published: entries.c.published,
+    })
+    .orderBy(desc(entries.c.position));
+
+  const query = from(people)
+    .select({
+      entries: multiset(ordered.limit(2), correlation),
+      latest: jsonObject(ordered, correlation),
+      missing: jsonObject(ordered.limit(0), correlation),
+      person: people.c.id,
+    })
+    .orderBy(people.c.id);
+
+  const result = Effect.runSync(
+    Effect.provideService(query, SqlClient.SqlClient, sql)
+  );
+
+  const newest = {
+    id: EntryId.make(12),
+    note: Option.none(),
+    published: new Date("2026-01-03T00:00:00Z"),
+  };
+
+  const middle = {
+    id: EntryId.make(11),
+    note: Option.some("middle"),
+    published: new Date("2026-01-02T00:00:00Z"),
+  };
+
+  const other = {
+    id: EntryId.make(13),
+    note: Option.some("other"),
+    published: new Date("2026-01-04T00:00:00Z"),
+  };
+
+  expect(result).toEqual([
+    { entries: [newest, middle], latest: newest, missing: null, person: 1 },
+    { entries: [other], latest: other, missing: null, person: 2 },
+  ]);
+  expect(statements).toBe(1);
+});
+
+test("decodes driver-native dates through a nested projection", () => {
+  using database = new Database(":memory:");
+  const sql = fixture(database);
+
+  database.run("CREATE TABLE schedules (start TEXT, finish TEXT)");
+  database.run(
+    "INSERT INTO schedules VALUES ('2026-05-03 04:00:00.000000', NULL)"
+  );
+
+  const schedules = Table.fromSchema(
+    "schedules",
+    Schema.Struct({
+      finish: Schema.OptionFromNullOr(Schema.Date),
+      start: Schema.Date,
+    })
+  );
+
+  const date = Effect.runSync(
+    Effect.provideService(
+      Effect.result(select({ schedules: multiset(from(schedules)) })),
+      SqlClient.SqlClient,
+      sql
+    )
+  );
+
+  expect(date).toEqual(
+    Result.succeed([
+      {
+        schedules: [
+          { finish: Option.none(), start: new Date("2026-05-03T04:00:00Z") },
+        ],
+      },
+    ])
+  );
+});
+
+test("decodes exact signed bigints through nested SQLite projections", () => {
+  using database = new Database(":memory:");
+  const sql = makeClient(database);
+
+  database.run("CREATE TABLE balances (amount INTEGER, rank INTEGER NOT NULL)");
+  database.run("INSERT INTO balances VALUES (-9007199254740993, 1), (NULL, 2)");
+
+  const Amount = Schema.BigInt.pipe(Schema.brand("Amount"));
+
+  const balances = Table.fromSchema(
+    "balances",
+    Schema.Struct({
+      amount: Schema.OptionFromNullOr(Amount),
+      rank: Schema.Int,
+    })
+  );
+
+  const query = select({
+    balances: multiset(from(balances).orderBy(balances.c.rank)),
+  });
+
+  const result = Effect.runSync(
+    Effect.provideService(Effect.result(query), SqlClient.SqlClient, sql)
+  );
+
+  expect(result).toEqual(
+    Result.succeed([
+      {
+        balances: [
+          {
+            amount: Option.some(Amount.make(-9_007_199_254_740_993n)),
+            rank: 1,
+          },
+          { amount: Option.none(), rank: 2 },
+        ],
+      },
+    ])
+  );
+});
+
+test("reports a typed SchemaError for invalid nested rows", () => {
+  using database = new Database(":memory:");
+  const sql = makeClient(database);
+
+  database.run("CREATE TABLE revisions (revision INTEGER)");
+  database.run("INSERT INTO revisions VALUES ('invalid')");
+
+  const revisions = Table.fromSchema(
+    "revisions",
+    Schema.Struct({ revision: Schema.Int })
+  );
+
+  const query = select({ revisions: multiset(from(revisions)) });
+
+  const result = Effect.runSync(
+    Effect.provideService(Effect.result(query), SqlClient.SqlClient, sql)
+  );
+
+  expect(result).toMatchObject({ failure: { _tag: "SchemaError" } });
 });

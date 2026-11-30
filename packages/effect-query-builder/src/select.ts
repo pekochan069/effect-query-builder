@@ -13,7 +13,11 @@ import { SqlClient, Statement } from "effect/sql";
 import type { SqlConnection, SqlError } from "effect/sql";
 
 import { getClientDialect, unsupportedDialect } from "./dialect.ts";
-import type { CheckDialect } from "./dialect.ts";
+import type {
+  CheckDialect,
+  ExplicitDialect,
+  NeedsExplicitDialect,
+} from "./dialect.ts";
 import {
   isExpression,
   isOrdering,
@@ -35,11 +39,13 @@ import type {
   Relation,
   SelectStatement,
 } from "./kernel/ast.ts";
+import { firstRowLimit } from "./kernel/compile.ts";
 import type { SqlDialect } from "./kernel/compile.ts";
 import { UnsupportedDialectClauseError } from "./kernel/errors.ts";
 import { compileSelect, toSelectFragment } from "./select-compiler.ts";
 import {
   alignSetProjection,
+  nestedRowSchema,
   planProjection,
   withNumericSetTransport,
 } from "./select-projection.ts";
@@ -49,6 +55,8 @@ import type {
   Selected,
   Selection,
 } from "./select-projection.ts";
+import { makeSelectResolver } from "./select-resolver.ts";
+import type { ResolverOptions, ToResolver } from "./select-resolver.ts";
 import {
   derivedDefinition,
   isDerivedSource,
@@ -64,6 +72,7 @@ import type {
   SourceDialect,
 } from "./select-source.ts";
 import { isColumn } from "./table.ts";
+import type { Column } from "./table.ts";
 
 type Scope = Readonly<Record<string, Source>>;
 
@@ -71,7 +80,8 @@ const emptyScope = Object.freeze({});
 
 type EmptyScope = typeof emptyScope;
 
-type SourceEntry<T extends Source> = Readonly<Record<T["name"], T>>;
+type SourceEntry<T extends Source> = Readonly<Record<T["name"], T>> &
+  ExplicitDialect<NeedsExplicitDialect<T>>;
 
 type Scoped<T, S extends Scope = Scope> = T | ((tables: S) => T);
 
@@ -94,9 +104,11 @@ type SelectError = SqlError.SqlError | Schema.SchemaError;
 
 type OrderItem = ExpressionInput | Ordering;
 
+type ScopeNames<S extends Scope> = Extract<keyof S, string>;
+
 type ScopeColumns<S extends Scope> = {
-  [K in keyof S]: S[K]["c"][keyof S[K]["c"]];
-}[keyof S];
+  [K in ScopeNames<S>]: S[K]["c"][keyof S[K]["c"]];
+}[ScopeNames<S>];
 
 type CheckInput<Input, S extends Scope> = [
   Exclude<ExpressionReferences<Input>, ScopeColumns<S>>,
@@ -147,6 +159,27 @@ type SelectionDialect<P extends Selection> = Exclude<
   ExcludedSelectionDialects<P>
 >;
 
+type ProjectionNeedsDialect<P extends Selection> = P extends Source
+  ? NeedsExplicitDialect<P>
+  : NeedsExplicitDialect<P[keyof P]>;
+
+type NestedSelect<P extends Selection, S extends Scope> = true extends
+  | ProjectionNeedsDialect<P>
+  | NeedsExplicitDialect<S>
+  ? true
+  : false;
+
+type RequiresSelectDialect<
+  P extends Selection,
+  D extends SqlDialect,
+  S extends Scope,
+> =
+  NestedSelect<P, S> extends true
+    ? true
+    : SqlDialect extends D & SelectionDialect<P>
+      ? false
+      : true;
+
 type CheckExpression<Input, S extends Scope, D extends SqlDialect> = CheckInput<
   Input,
   S
@@ -169,7 +202,11 @@ type CheckJoin<
 >;
 
 type NewSource<S extends Scope, T extends Source> = T &
-  (keyof S extends never ? never : T["name"] extends keyof S ? never : unknown);
+  (ScopeNames<S> extends never
+    ? never
+    : T["name"] extends keyof S
+      ? never
+      : unknown);
 
 type Result<P extends Selection, N extends string, Override> = [
   Override,
@@ -183,10 +220,14 @@ type Narrow<Row, Subset> = {
 
 export const QueryTypeId = Symbol("effect-query-builder/SelectQuery");
 
-interface QuerySnapshot<P extends Selection = Selection> {
+interface QuerySnapshot<
+  P extends Selection = Selection,
+  S extends Scope = Scope,
+> {
   readonly plan: ProjectionPlan;
   readonly ast: SelectAst;
   readonly selection: P;
+  readonly scope: S;
 }
 
 export interface QueryOperand extends Effect.Effect<
@@ -222,7 +263,8 @@ type OperandSource<
   OperandRow<Q>,
   Exclude<Effect.Services<Q>, SqlClient.SqlClient>,
   OperandDialect<Q>
->;
+> &
+  ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>;
 
 type SetOperand<Q extends QueryOperand, Row> = Q &
   (Types.Equals<OperandRow<Q>, Row> extends true ? unknown : never);
@@ -247,16 +289,19 @@ interface SelectResult<
   Override,
   C extends Scope,
   Compound extends boolean,
-> extends Effect.Effect<
-  readonly Result<P, N, Override>[],
-  SelectError,
-  SqlClient.SqlClient | DecodeServices<P>
-> {
-  readonly [Statement.FragmentTypeId]: Statement.FragmentTypeId;
-  readonly segments: SqlDialect extends D & SelectionDialect<P>
-    ? Statement.Fragment["segments"]
-    : unknown;
-  readonly [QueryTypeId]: () => QuerySnapshot<P>;
+>
+  extends
+    Effect.Effect<
+      readonly Result<P, N, Override>[],
+      SelectError,
+      SqlClient.SqlClient | DecodeServices<P>
+    >,
+    Omit<Statement.Fragment, "segments"> {
+  readonly segments: RequiresSelectDialect<P, D, S> extends true
+    ? unknown
+    : Statement.Fragment["segments"];
+  readonly [QueryTypeId]: () => QuerySnapshot<P, S> &
+    ExplicitDialect<NestedSelect<P, S>>;
   readonly as: <const Name extends string>(
     name: Name
   ) => DerivedSelection<
@@ -265,7 +310,8 @@ interface SelectResult<
     Result<P, N, Override>,
     DecodeServices<P>,
     D & SelectionDialect<P>
-  >;
+  > &
+    ExplicitDialect<NestedSelect<P, S>>;
   readonly scalar: <const Key extends ScalarKey<P>>(
     key: Key
   ) => SelectExpression<
@@ -273,12 +319,14 @@ interface SelectResult<
     never,
     D & SelectionDialect<P>,
     ScalarValue<P, Key>
-  >;
+  > &
+    ExplicitDialect<NestedSelect<P, S>>;
   readonly with: <const Name extends string, Q extends QueryOperand>(
     name: Name & (Name extends keyof C ? never : unknown),
     query: Scoped<Q & CheckOperand<Q, D & SelectionDialect<P>>, C>
   ) => SelectBuilder<
-    S,
+    S &
+      ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
     P,
     N,
     D & OperandDialect<Q>,
@@ -289,19 +337,55 @@ interface SelectResult<
   readonly union: <Q extends QueryOperand>(
     query: SetOperand<Q, Result<P, N, Override>> &
       CheckOperand<Q, D & SelectionDialect<P>>
-  ) => SelectResult<S, P, N, D & OperandDialect<Q>, Override, C, true>;
+  ) => SelectResult<
+    S &
+      ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
+    P,
+    N,
+    D & OperandDialect<Q>,
+    Override,
+    C,
+    true
+  >;
   readonly unionAll: <Q extends QueryOperand>(
     query: SetOperand<Q, Result<P, N, Override>> &
       CheckOperand<Q, D & SelectionDialect<P>>
-  ) => SelectResult<S, P, N, D & OperandDialect<Q>, Override, C, true>;
+  ) => SelectResult<
+    S &
+      ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
+    P,
+    N,
+    D & OperandDialect<Q>,
+    Override,
+    C,
+    true
+  >;
   readonly intersect: <Q extends QueryOperand>(
     query: SetOperand<Q, Result<P, N, Override>> &
       CheckOperand<Q, D & SelectionDialect<P>>
-  ) => SelectResult<S, P, N, D & OperandDialect<Q>, Override, C, true>;
+  ) => SelectResult<
+    S &
+      ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
+    P,
+    N,
+    D & OperandDialect<Q>,
+    Override,
+    C,
+    true
+  >;
   readonly except: <Q extends QueryOperand>(
     query: SetOperand<Q, Result<P, N, Override>> &
       CheckOperand<Q, D & SelectionDialect<P>>
-  ) => SelectResult<S, P, N, D & OperandDialect<Q>, Override, C, true>;
+  ) => SelectResult<
+    S &
+      ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
+    P,
+    N,
+    D & OperandDialect<Q>,
+    Override,
+    C,
+    true
+  >;
   readonly $if: (
     condition: boolean,
     apply: (
@@ -339,10 +423,14 @@ interface SelectResult<
     dialect: D & SelectionDialect<P>
   ) => ReturnType<typeof compileSelect>;
   readonly toFragment: (
-    ...args: SqlDialect extends D & SelectionDialect<P>
-      ? [dialect?: SqlDialect]
-      : [dialect: D & SelectionDialect<P>]
+    ...args: RequiresSelectDialect<P, D, S> extends true
+      ? [dialect: D & SelectionDialect<P>]
+      : [dialect?: SqlDialect]
   ) => Statement.Fragment;
+  readonly toResolver: ToResolver<
+    SelectBuilder<S, P, N, D, Override, C, Compound>,
+    Result<P, N, Override>
+  >;
   readonly findOne: () => Effect.Effect<
     Result<P, N, Override>,
     SelectError | Cause.NoSuchElementError,
@@ -376,7 +464,7 @@ export interface SelectQuery<
   readonly from: <const T extends Source>(
     source: Scoped<
       T &
-        (keyof S extends never ? unknown : never) &
+        (ScopeNames<S> extends never ? unknown : never) &
         CheckFrom<P, NoInfer<T>> &
         CheckSource<T, D & SelectionDialect<P>>,
       C
@@ -582,7 +670,10 @@ const addSource = (scope: Scope, source: Source) => {
   return Object.freeze({ ...scope, [source.name]: source });
 };
 
-const checkInput = (input: ExpressionInput, scope: Scope) => {
+const checkInput = (
+  input: ExpressionInput | SelectExpression,
+  scope: Scope
+) => {
   const columns = isExpression(input) ? input.references : [];
   const references = isColumn(input) ? [input] : columns;
 
@@ -726,6 +817,7 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
     return {
       ast: this.#ast(),
       plan: this.#plan(),
+      scope: this.#state.scope,
       selection: this.#selection(),
     };
   }
@@ -1087,11 +1179,7 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
     const query = this.#ast();
 
     if (query.sets.length === 0) {
-      const { limit } = query;
-
-      return limit === undefined || (Number.isSafeInteger(limit) && limit > 1)
-        ? { ...query, limit: 1 }
-        : query;
+      return { ...query, limit: firstRowLimit(query.limit) };
     }
 
     const table = "__eqb_first";
@@ -1179,6 +1267,19 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
     );
   }
 
+  toResolver(
+    options: ResolverOptions<
+      Query,
+      Schema.Constraint,
+      unknown,
+      unknown,
+      unknown,
+      unknown
+    >
+  ) {
+    return makeSelectResolver(this, options);
+  }
+
   findOneOption() {
     return flatMap(this.#statement(true), (statement) =>
       flatMap(statement.withoutTransform, (rows) =>
@@ -1228,7 +1329,8 @@ export interface SelectEntrypoints<D extends SqlDialect> {
     name: Name,
     query: Q & CheckOperand<Q, D>
   ) => SelectQuery<
-    EmptyScope,
+    EmptyScope &
+      ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
     never,
     never,
     D & OperandDialect<Q>,
@@ -1264,3 +1366,106 @@ export const select: SelectEntrypoints<SqlDialect>["select"] = portable.select;
 
 export const withCte: SelectEntrypoints<SqlDialect>["withCte"] =
   portable.withCte;
+
+type NestedNode = Extract<SqlExpression, { readonly kind: "jsonSubquery" }>;
+
+type NestedReferences<Q extends QueryOperand, On> = Exclude<
+  ExpressionReferences<On>,
+  ScopeColumns<ReturnType<Q[typeof QueryTypeId]>["scope"]>
+>;
+
+type NestedResult<Q extends QueryOperand, On, A> = SelectExpression<
+  Schema.Constraint & {
+    readonly Type: A;
+    readonly DecodingServices: Exclude<Effect.Services<Q>, SqlClient.SqlClient>;
+  },
+  NestedReferences<Q, On>,
+  OperandDialect<Q> & ExpressionDialect<On>
+> & { readonly node: NestedNode } & ExplicitDialect<true>;
+
+const nestedColumn = ({ alias, slot }: ProjectionPlan["columns"][number]) => ({
+  alias,
+  transport: slot.jsonTransport,
+});
+
+const nested = (
+  query: QueryOperand,
+  cardinality: NestedNode["cardinality"],
+  correlation: PredicateInput | undefined
+) => {
+  const { ast, plan, scope } = query[QueryTypeId]();
+  const references: Column[] = [];
+
+  if (correlation !== undefined && (ast.sets?.length ?? 0) > 0) {
+    throw new TypeError(
+      "Wrap a compound SELECT with .as() and from() before correlating it"
+    );
+  }
+
+  if (isExpression(correlation)) {
+    for (const column of correlation.references) {
+      const { name } = column.table;
+
+      if (Object.hasOwn(scope, name)) {
+        checkInput(column, scope);
+      } else if (
+        Object.keys(scope).some(
+          (key) => key.toLowerCase() === name.toLowerCase()
+        )
+      ) {
+        throw new TypeError(
+          `Column ${name}.${column.name} is shadowed by a nested SELECT source`
+        );
+      } else {
+        references.push(column);
+      }
+    }
+  }
+
+  const [first, ...rest] = plan.columns;
+
+  const node: NestedNode = {
+    kind: "jsonSubquery",
+    cardinality,
+    columns: [nestedColumn(first), ...rest.map(nestedColumn)],
+    query:
+      correlation === undefined
+        ? ast
+        : {
+            ...ast,
+            where: constrain(ast.where, toExpressionNode(correlation)),
+          },
+  };
+
+  const expression: SelectExpression & { readonly node: NestedNode } =
+    Object.freeze({
+      ...makeExpression(nestedRowSchema(plan, cardinality), node, references),
+      node,
+    });
+
+  return expression;
+};
+
+export function multiset<
+  Q extends QueryOperand,
+  const On extends PredicateInput = never,
+>(
+  query: Q,
+  correlation?: On &
+    CheckDialect<OperandDialect<Q> & NoInfer<ExpressionDialect<On>>>
+): NestedResult<Q, On, readonly OperandRow<Q>[]>;
+export function multiset(query: QueryOperand, correlation?: PredicateInput) {
+  return nested(query, "many", correlation);
+}
+
+export function jsonObject<
+  Q extends QueryOperand,
+  const On extends PredicateInput = never,
+>(
+  query: Q,
+  correlation?: On &
+    CheckDialect<OperandDialect<Q> & NoInfer<ExpressionDialect<On>>>
+): NestedResult<Q, On, OperandRow<Q> | null>;
+export function jsonObject(query: QueryOperand, correlation?: PredicateInput) {
+  return nested(query, "one", correlation);
+}

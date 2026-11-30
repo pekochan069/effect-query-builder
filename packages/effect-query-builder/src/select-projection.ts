@@ -1,4 +1,12 @@
-import { Array as Arr, Effect, Predicate, Schema, SchemaAST } from "effect";
+import {
+  Array as Arr,
+  Effect,
+  Predicate,
+  Schema,
+  SchemaAST,
+  SchemaGetter,
+  SchemaIssue,
+} from "effect";
 import type { Types } from "effect";
 import { forEach, map } from "effect/Effect";
 import type { SqlConnection, Statement } from "effect/sql";
@@ -13,6 +21,7 @@ import {
 import type { Expression } from "./expression.ts";
 import type {
   Expression as Node,
+  JsonProjectionTransport,
   Projection,
   SelectStatement,
 } from "./kernel/ast.ts";
@@ -40,11 +49,13 @@ type IsOuter<V, Nulls extends string> = V extends Source
     ? V["table"]["name"] extends Nulls
       ? true
       : false
-    : V extends Expression
-      ? Extract<V["references"][number]["table"]["name"], Nulls> extends never
-        ? false
-        : true
-      : false;
+    : V extends { readonly node: { readonly kind: "jsonSubquery" } }
+      ? false
+      : V extends Expression
+        ? Extract<V["references"][number]["table"]["name"], Nulls> extends never
+          ? false
+          : true
+        : false;
 
 type Value<V extends SelectionItem, Nulls extends string> =
   | (V extends Source
@@ -191,6 +202,7 @@ interface ProjectionSlot {
   readonly encoding?: string;
   readonly booleanCodec?: "predicate" | "bit";
   readonly numericTransport?: true;
+  readonly jsonTransport?: JsonProjectionTransport;
 }
 
 const literalFamily = (value: SchemaAST.LiteralValue) => {
@@ -208,7 +220,7 @@ const literalFamily = (value: SchemaAST.LiteralValue) => {
 const encodedFamily: (ast: SchemaAST.AST) => string | undefined = (ast) => {
   if (ast._tag === "Union") {
     const branches = ast.types
-      .filter((part) => part._tag !== "Null")
+      .filter((part) => part._tag !== "Null" && part._tag !== "Undefined")
       .map(encodedFamily);
 
     const known = branches.filter(Predicate.isString);
@@ -237,18 +249,141 @@ const encodedFamily: (ast: SchemaAST.AST) => string | undefined = (ast) => {
     : undefined;
 };
 
+const jsonProjectionSchemas = new WeakSet<SchemaAST.AST>();
+
+const jsonRow = Schema.Record(Schema.String, Schema.Unknown);
+const jsonRows = Schema.Array(jsonRow);
+const nullableJsonRow = Schema.NullOr(jsonRow);
+
+const jsonPayloads = {
+  many: Schema.Union([jsonRows, Schema.fromJsonString(jsonRows)]),
+  one: Schema.Union([nullableJsonRow, Schema.fromJsonString(nullableJsonRow)]),
+};
+
+type JsonPayload = typeof jsonRow.Type | typeof jsonRows.Type | null;
+
+const isJsonRowArray = (value: JsonPayload): value is typeof jsonRows.Type =>
+  Arr.isArray(value);
+
+const wallClock = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/u;
+const integerText = /^-?\d+$/u;
+
+const fromSqlDate = (value: string) => {
+  const iso = value.replace(" ", "T");
+
+  return new Date(wallClock.test(iso) ? `${iso}Z` : iso);
+};
+
+export const nestedRowSchema = (
+  plan: ProjectionPlan,
+  cardinality: "many" | "one"
+) => {
+  const encodedStrings = plan.columns.filter(
+    ({ slot }) =>
+      slot.jsonTransport === "date" || slot.jsonTransport === "bigint"
+  );
+
+  const decode = (row: SqlConnection.Row) => {
+    let normalized: Types.Mutable<SqlConnection.Row> | undefined;
+
+    for (const { alias, slot } of encodedStrings) {
+      const input = row[alias];
+
+      if (!Predicate.isString(input)) {
+        continue;
+      }
+
+      if (slot.jsonTransport === "date") {
+        normalized ??= { ...row };
+        normalized[alias] = fromSqlDate(input);
+      } else if (integerText.test(input)) {
+        normalized ??= { ...row };
+        normalized[alias] = BigInt(input);
+      }
+    }
+
+    return plan.decode(normalized ?? row);
+  };
+
+  const schema = jsonPayloads[cardinality].pipe(
+    Schema.decodeTo(Schema.Unknown, {
+      decode: SchemaGetter.transformEffect((value) => {
+        if (isJsonRowArray(value)) {
+          return forEach(value, (row, index) =>
+            Effect.mapError(
+              decode(row),
+              ({ issue }) => new SchemaIssue.Pointer([index], issue)
+            )
+          );
+        }
+
+        return value === null
+          ? Effect.succeed(null)
+          : Effect.mapError(decode(value), ({ issue }) => issue);
+      }),
+      encode: SchemaGetter.forbidden(
+        () => "A nested SELECT projection only supports decoding"
+      ),
+    })
+  );
+
+  jsonProjectionSchemas.add(schema.ast);
+
+  return schema;
+};
+
+const representationId = (ast: SchemaAST.AST) => {
+  const representation = SchemaAST.resolve(ast)?.representation;
+
+  return Predicate.hasProperty(representation, "id")
+    ? representation.id
+    : undefined;
+};
+
+const dateRepresentation = representationId(Schema.Date.ast);
+
+const isEncodedDate = (ast: SchemaAST.AST) => {
+  const parts =
+    ast._tag === "Union"
+      ? ast.types.filter(
+          (part) => part._tag !== "Null" && part._tag !== "Undefined"
+        )
+      : [ast];
+
+  return (
+    dateRepresentation !== undefined &&
+    parts.length > 0 &&
+    parts.every(
+      (part) =>
+        part._tag === "Declaration" &&
+        representationId(part) === dateRepresentation
+    )
+  );
+};
+
 const projectionEncoding: (
   schema: Schema.Constraint
-) => Pick<ProjectionSlot, "encoding" | "booleanCodec" | "numericTransport"> = (
-  schema
-) => {
+) => Pick<
+  ProjectionSlot,
+  "encoding" | "booleanCodec" | "numericTransport" | "jsonTransport"
+> = (schema) => {
+  if (jsonProjectionSchemas.has(schema.ast)) {
+    return { jsonTransport: "json" };
+  }
+
   const family = expressionSqlFamily(schema.ast);
 
   if (family === "number") {
     return { numericTransport: true, encoding: family };
   }
 
-  const encoding = encodedFamily(SchemaAST.toEncoded(schema.ast));
+  const encoded = SchemaAST.toEncoded(schema.ast);
+
+  if (isEncodedDate(encoded)) {
+    return { jsonTransport: "date" };
+  }
+
+  const encoding = encodedFamily(encoded);
 
   if (family === "boolean") {
     return { encoding, booleanCodec: "predicate" };
@@ -258,7 +393,10 @@ const projectionEncoding: (
     return { encoding, booleanCodec: "bit" };
   }
 
-  return { encoding };
+  return {
+    encoding,
+    jsonTransport: encoding === "bigint" ? "bigint" : undefined,
+  };
 };
 
 const matchesPredicate = (predicate: ProjectionSlot, other: ProjectionSlot) =>
@@ -741,6 +879,7 @@ export const planProjection: (
 
     const expressionCanBeNull =
       isExpression(item) &&
+      item.node.kind !== "jsonSubquery" &&
       item.references.some((column) => nullable.has(column.table.name));
 
     const alias = add(toExpressionNode(item), {
