@@ -3,19 +3,14 @@ import antiSlop from "ultracite/oxlint/anti-slop";
 import core from "ultracite/oxlint/core";
 import { selectJsPlugins } from "ultracite/oxlint/js-plugins";
 import landmines from "ultracite/oxlint/landmines";
-import shadcn from "ultracite/oxlint/shadcn";
 
 const jsPlugins = selectJsPlugins(["tsdoc"]);
 
 export default defineConfig({
   env: core.env,
-  extends: [core, jsPlugins, shadcn, landmines, antiSlop],
+  extends: [core, jsPlugins, landmines, antiSlop],
   ignorePatterns: core.ignorePatterns,
-  jsPlugins: [
-    ...jsPlugins.jsPlugins,
-    ...shadcn.jsPlugins,
-    ...landmines.jsPlugins,
-  ],
+  jsPlugins: [...jsPlugins.jsPlugins, ...landmines.jsPlugins],
   options: { typeAware: true },
   overrides: [
     {
