@@ -1,6 +1,14 @@
 import { Schema, SchemaTransformation } from "effect";
-import type { Effect } from "effect";
-import { and, desc, eq, from, select, Table } from "effect-query-builder";
+import type { Effect, Types } from "effect";
+import {
+  alias,
+  and,
+  desc,
+  eq,
+  from,
+  select,
+  Table,
+} from "effect-query-builder";
 import * as mysql from "effect-query-builder/mysql";
 import * as pg from "effect-query-builder/pg";
 import * as sqlite from "effect-query-builder/sqlite";
@@ -28,6 +36,22 @@ const inferService = <
 
 export const pgQuery = inferService(from(documents).where(pgPredicate));
 export const mysqlQuery = inferService(mysql.from(documents).forUpdate());
+
+const aliasedPgSource = alias(pgQuery.as("pg_documents"), "aliased_documents");
+const pgAliasQuery = from(aliasedPgSource);
+const mysqlFromPgAlias = mysql.from<typeof aliasedPgSource>;
+
+type Check<T extends true> = T;
+
+export type AliasPreservesPostgresDialect = Check<
+  Types.Equals<Parameters<typeof pgAliasQuery.compile>[0], "pg">
+>;
+
+export type RejectsPostgresAliasInMysql = Check<
+  typeof aliasedPgSource extends Parameters<typeof mysqlFromPgAlias>[0]
+    ? false
+    : true
+>;
 
 export const sqliteQuery = inferService(
   sqlite.from(documents).where(sqlitePredicate)
