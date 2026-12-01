@@ -15,19 +15,19 @@ Copy this block into `AGENTS.md` or another agent guide, or point a coding agent
 - Build reads with `from(table).select({ ... })` or `select({ ... }).from(table)`. Chain `.innerJoin(...)`, `.leftJoin(...)`, `.rightJoin(...)`, `.fullJoin(...)`, `.crossJoin(...)`, `.where(...)`, `.groupBy(...)`, `.having(...)`, `.orderBy(...)`, `.limit(...)`, and `.offset(...)`.
 - Yield any SELECT, write, or DDL builder as an Effect that requires `SqlClient`. On a SELECT query, use `.findOne()` for one row, `.findOneOption()` for an optional row, `.findNonEmpty()` for a nonempty array, or `.stream()` to stream rows.
 - Nest child queries inside `.select(...)` with `multiset(childQuery, predicate)` for an array of rows or `jsonObject(childQuery, predicate)` for the first row or `null`. Call `.toFragment(dialect)` when interpolating a query with nested projections into an Effect SQL template.
-- Build writes with `insertInto(table).values(...)`, `insertInto(table).fromSelect(...)`, `update(table).set(...).where(...)`, and `deleteFrom(table).where(...)`. Import builders from `effect-query-builder/pg`, `effect-query-builder/sqlite`, or `effect-query-builder/mysql` (or `mariadb` from `effect-query-builder/mysql`) when using `.onConflictDoNothing()`, `.onConflictDoUpdate(...)`, `.onDuplicateKeyUpdate(...)`, or `.returning(...)`.
+- Build writes with `insertInto(table).values(...)`, `insertInto(table).fromSelect(...)`, `update(table).set(...).where(...)`, and `deleteFrom(table).where(...)`. Import builders from `@pekochan069/effect-query-builder/pg`, `@pekochan069/effect-query-builder/sqlite`, or `@pekochan069/effect-query-builder/mysql` (or `mariadb` from `@pekochan069/effect-query-builder/mysql`) when using `.onConflictDoNothing()`, `.onConflictDoUpdate(...)`, `.onDuplicateKeyUpdate(...)`, or `.returning(...)`.
 - Batch concurrent lookups with `findById(table, key)`, `findByGroup(table, key)`, or `query.toResolver(...)`, and call them with `SqlResolver.request(resolver)` from `effect/sql`.
-- Write schema migrations with `effect-query-builder/ddl` using `createTable`, `dropTable`, `createIndex`, `dropIndex`, and `alterTable`.
+- Write schema migrations with `@pekochan069/effect-query-builder/ddl` using `createTable`, `dropTable`, `createIndex`, `dropIndex`, and `alterTable`.
 - Use the exported expression helpers (`eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `and`, `or`, `not`, `inArray`, `notInArray`, `isNull`, `isNotNull`, `like`, `between`, `asc`, `desc`, `count`, `sum`, `avg`, `min`, `max`, `add`, `subtract`, `multiply`, `divide`), plus `/pg` helpers (`ilike`, `jsonbContains`, `jsonbGet`, `jsonbHasKey`, `jsonbText`) and `/sqlite` helpers (`jsonArrayLength`, `jsonExtract`, `jsonType`). Use `raw(schema, fragment)` only when no helper covers the SQL expression.
 - Compile SQL without a database connection using `selectQuery.compile(dialect)` or `yield* writeQuery.compile(dialect)`, where `dialect` is `"pg"`, `"sqlite"`, or `"mysql"`.
 ```
 
 ## Installation
 
-Install `effect-query-builder`, `effect` (4.0.7 or newer), and the Effect SQL driver for your database.
+Install `@pekochan069/effect-query-builder`, `effect` (4.0.7 or newer), and the Effect SQL driver for your database.
 
 ```bash
-npm install effect-query-builder effect @effect/sql-pg
+npm install @pekochan069/effect-query-builder effect @effect/sql-pg
 ```
 
 Replace `@effect/sql-pg` with `@effect/sql-sqlite-bun` or `@effect/sql-mysql2` when targeting SQLite or MySQL.
@@ -37,8 +37,8 @@ Replace `@effect/sql-pg` with `@effect/sql-sqlite-bun` or `@effect/sql-mysql2` w
 Define a table from an Effect `Schema.Struct` with `Table.fromSchema`, or from an Effect `Model` with `Table.fromModel`. Reference columns through `table.c`.
 
 ```ts
+import { Table } from "@pekochan069/effect-query-builder";
 import { Schema } from "effect";
-import { Table } from "effect-query-builder";
 
 const users = Table.fromSchema(
   "users",
@@ -78,8 +78,8 @@ const posts = Table.fromSchema(
 Build a SELECT query with `from` and chain clauses. Yield the query inside `Effect.gen` to run it against `SqlClient` and decode each row with its Effect Schema.
 
 ```ts
+import { desc, eq, from } from "@pekochan069/effect-query-builder";
 import { Effect } from "effect";
-import { desc, eq, from } from "effect-query-builder";
 
 const activeUsers = from(users)
   .select({ id: users.c.id, email: users.c.email })
@@ -103,7 +103,13 @@ SQLite `RIGHT JOIN` and `FULL OUTER JOIN` require version 3.39 or later. [SQLite
 Put `multiset(query, predicate)` or `jsonObject(query, predicate)` inside `.select(...)` to fetch parent and child rows in one SQL statement.
 
 ```ts
-import { desc, eq, from, jsonObject, multiset } from "effect-query-builder";
+import {
+  desc,
+  eq,
+  from,
+  jsonObject,
+  multiset,
+} from "@pekochan069/effect-query-builder";
 
 const authorPosts = from(posts)
   .select({ id: posts.c.id, title: posts.c.title })
@@ -128,12 +134,16 @@ Use `.toFragment(dialect)` to interpolate a query with nested projections into a
 
 ## Write queries
 
-Use `insertInto`, `update`, and `deleteFrom` for writes. Import them from `effect-query-builder/pg`, `effect-query-builder/sqlite`, or `effect-query-builder/mysql` to enable dialect-specific clauses such as upserts and `RETURNING`.
+Use `insertInto`, `update`, and `deleteFrom` for writes. Import them from `@pekochan069/effect-query-builder/pg`, `@pekochan069/effect-query-builder/sqlite`, or `@pekochan069/effect-query-builder/mysql` to enable dialect-specific clauses such as upserts and `RETURNING`.
 
 ```ts
+import { eq } from "@pekochan069/effect-query-builder";
+import {
+  deleteFrom,
+  insertInto,
+  update,
+} from "@pekochan069/effect-query-builder/pg";
 import { Effect } from "effect";
-import { eq } from "effect-query-builder";
-import { deleteFrom, insertInto, update } from "effect-query-builder/pg";
 
 const writeProgram = Effect.gen(function* () {
   const created = yield* insertInto(users)
@@ -153,14 +163,14 @@ const writeProgram = Effect.gen(function* () {
 });
 ```
 
-PostgreSQL and SQLite support `.onConflictDoNothing()`, `.onConflictDoUpdate(target, patch)`, and `.returning(...)`. MySQL supports `.onDuplicateKeyUpdate(patch)`, and the `mariadb` export from `effect-query-builder/mysql` enables `RETURNING` on inserts and deletes for MariaDB 10.5 or newer. Use `.returning()` to decode the full table row or pass a projection to decode selected fields. [MariaDB 10.5 release notes](https://mariadb.com/docs/release-notes/community-server/old-releases/10.5/what-is-mariadb-105)
+PostgreSQL and SQLite support `.onConflictDoNothing()`, `.onConflictDoUpdate(target, patch)`, and `.returning(...)`. MySQL supports `.onDuplicateKeyUpdate(patch)`, and the `mariadb` export from `@pekochan069/effect-query-builder/mysql` enables `RETURNING` on inserts and deletes for MariaDB 10.5 or newer. Use `.returning()` to decode the full table row or pass a projection to decode selected fields. [MariaDB 10.5 release notes](https://mariadb.com/docs/release-notes/community-server/old-releases/10.5/what-is-mariadb-105)
 
 The upsert callback can combine existing column values with incoming ones.
 
 ```ts
+import { add, Table } from "@pekochan069/effect-query-builder";
+import { insertInto } from "@pekochan069/effect-query-builder/pg";
 import { Schema } from "effect";
-import { add, Table } from "effect-query-builder";
-import { insertInto } from "effect-query-builder/pg";
 
 const counters = Table.fromSchema(
   "counters",
@@ -187,8 +197,8 @@ Yielding `.compile(dialect)` encodes write inputs and returns SQL and bind param
 Create a resolver once with `findById`, `findByGroup`, or `query.toResolver(...)`, then call it concurrently with `SqlResolver.request`. `findById(table, key)` and `findByGroup(table, key)` use the column schema to encode request values and the table schema to decode rows.
 
 ```ts
+import { findById } from "@pekochan069/effect-query-builder";
 import { Effect } from "effect";
-import { findById } from "effect-query-builder";
 import { SqlResolver } from "effect/sql";
 
 const postById = findById(posts, "id");
@@ -201,8 +211,8 @@ const loadPosts = Effect.forEach([1, 2, 3], SqlResolver.request(postById), {
 Use `.toResolver()` to batch a SELECT with its own filters or projection.
 
 ```ts
+import { from, inArray } from "@pekochan069/effect-query-builder";
 import { Schema } from "effect";
-import { from, inArray } from "effect-query-builder";
 
 const titlesById = from(posts)
   .select({ id: posts.c.id, title: posts.c.title })
@@ -220,11 +230,11 @@ Effect batches concurrent requests to the same resolver by default. Transaction 
 
 ## Migrations
 
-Import `effect-query-builder/ddl` to reuse table definitions inside Effect SQL migrations. Each DDL operation uses the active `SqlClient` to select its dialect. Load migration files with `fromFileSystem` from `effect/sql/MigratorFileSystem` or pass the Effects to `Migrator.fromRecord`. Call `.toFragment(dialect)` to interpolate an operation into an Effect SQL template.
+Import `@pekochan069/effect-query-builder/ddl` to reuse table definitions inside Effect SQL migrations. Each DDL operation uses the active `SqlClient` to select its dialect. Load migration files with `fromFileSystem` from `effect/sql/MigratorFileSystem` or pass the Effects to `Migrator.fromRecord`. Call `.toFragment(dialect)` to interpolate an operation into an Effect SQL template.
 
 ```ts
+import * as Ddl from "@pekochan069/effect-query-builder/ddl";
 import { Effect } from "effect";
-import * as Ddl from "effect-query-builder/ddl";
 
 export default Effect.gen(function* () {
   yield* Ddl.createTable(users, { ifNotExists: true });
@@ -248,11 +258,11 @@ SQLite DDL uses `main` when the table definition omits its schema. Pass an expli
 
 | Import path | Purpose |
 | --- | --- |
-| `effect-query-builder` | Tables, dialect-neutral SELECT and write builders, expressions, nested relations, and resolvers |
-| `effect-query-builder/pg` | PostgreSQL-scoped builders and expressions (`ilike`, `jsonb*`) |
-| `effect-query-builder/sqlite` | SQLite-scoped builders and expressions (`jsonExtract`, `jsonType`, `jsonArrayLength`) |
-| `effect-query-builder/mysql` | MySQL-scoped builders and the `mariadb` write builder |
-| `effect-query-builder/ddl` | Schema DDL helpers (`createTable`, `dropTable`, `createIndex`, `dropIndex`, `alterTable`) |
+| `@pekochan069/effect-query-builder` | Tables, dialect-neutral SELECT and write builders, expressions, nested relations, and resolvers |
+| `@pekochan069/effect-query-builder/pg` | PostgreSQL-scoped builders and expressions (`ilike`, `jsonb*`) |
+| `@pekochan069/effect-query-builder/sqlite` | SQLite-scoped builders and expressions (`jsonExtract`, `jsonType`, `jsonArrayLength`) |
+| `@pekochan069/effect-query-builder/mysql` | MySQL-scoped builders and the `mariadb` write builder |
+| `@pekochan069/effect-query-builder/ddl` | Schema DDL helpers (`createTable`, `dropTable`, `createIndex`, `dropIndex`, `alterTable`) |
 
 ## Development
 

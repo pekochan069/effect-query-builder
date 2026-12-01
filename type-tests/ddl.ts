@@ -1,6 +1,6 @@
+import { alias, from, Table } from "@pekochan069/effect-query-builder";
+import * as Ddl from "@pekochan069/effect-query-builder/ddl";
 import { Effect, Schema } from "effect";
-import { alias, from, Table } from "effect-query-builder";
-import * as Ddl from "effect-query-builder/ddl";
 import { flatMap } from "effect/Effect";
 import * as Model from "effect/schema/Model";
 import { SqlClient } from "effect/sql";

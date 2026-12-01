@@ -1,5 +1,3 @@
-import { Schema, SchemaTransformation } from "effect";
-import type { Effect, Types } from "effect";
 import {
   alias,
   and,
@@ -8,10 +6,12 @@ import {
   from,
   select,
   Table,
-} from "effect-query-builder";
-import * as mysql from "effect-query-builder/mysql";
-import * as pg from "effect-query-builder/pg";
-import * as sqlite from "effect-query-builder/sqlite";
+} from "@pekochan069/effect-query-builder";
+import * as mysql from "@pekochan069/effect-query-builder/mysql";
+import * as pg from "@pekochan069/effect-query-builder/pg";
+import * as sqlite from "@pekochan069/effect-query-builder/sqlite";
+import { Schema, SchemaTransformation } from "effect";
+import type { Effect, Types } from "effect";
 import type { SqlClient, Statement } from "effect/sql";
 
 const documents = Table.fromSchema(

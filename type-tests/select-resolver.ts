@@ -1,12 +1,12 @@
-import { Schema } from "effect";
-import type { Array, Cause, Effect, Types } from "effect";
 import {
   findByGroup,
   findById,
   from,
   inArray,
   Table,
-} from "effect-query-builder";
+} from "@pekochan069/effect-query-builder";
+import { Schema } from "effect";
+import type { Array, Cause, Effect, Types } from "effect";
 import { SqlResolver } from "effect/sql";
 import type { SqlClient, SqlError } from "effect/sql";
 

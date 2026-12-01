@@ -1,6 +1,6 @@
+import type { Table } from "@pekochan069/effect-query-builder";
 import { Schema } from "effect";
 import type { Types } from "effect";
-import type { Table } from "effect-query-builder";
 import * as Model from "effect/schema/Model";
 
 class User extends Model.Class<User>("User")({

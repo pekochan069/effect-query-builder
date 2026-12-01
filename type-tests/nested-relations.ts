@@ -1,5 +1,3 @@
-import { Schema } from "effect";
-import type { Effect, Option, Types } from "effect";
 import {
   alias,
   eq,
@@ -10,9 +8,11 @@ import {
   select,
   Table,
   withCte,
-} from "effect-query-builder";
-import * as pg from "effect-query-builder/pg";
-import * as sqlite from "effect-query-builder/sqlite";
+} from "@pekochan069/effect-query-builder";
+import * as pg from "@pekochan069/effect-query-builder/pg";
+import * as sqlite from "@pekochan069/effect-query-builder/sqlite";
+import { Schema } from "effect";
+import type { Effect, Option, Types } from "effect";
 import type { Statement } from "effect/sql";
 
 const TaskId = Schema.Int.pipe(Schema.brand("TaskId"));

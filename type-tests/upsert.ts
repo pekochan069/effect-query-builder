@@ -1,9 +1,9 @@
+import { add, insertInto, Table } from "@pekochan069/effect-query-builder";
+import * as mysql from "@pekochan069/effect-query-builder/mysql";
+import * as pg from "@pekochan069/effect-query-builder/pg";
+import * as sqlite from "@pekochan069/effect-query-builder/sqlite";
 import { Schema } from "effect";
 import type { Effect, Types } from "effect";
-import { add, insertInto, Table } from "effect-query-builder";
-import * as mysql from "effect-query-builder/mysql";
-import * as pg from "effect-query-builder/pg";
-import * as sqlite from "effect-query-builder/sqlite";
 import type { SqlClient } from "effect/sql";
 
 const totals = Table.fromSchema(

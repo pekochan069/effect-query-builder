@@ -1,6 +1,12 @@
+import {
+  alias,
+  eq,
+  from,
+  isNotNull,
+  Table,
+} from "@pekochan069/effect-query-builder";
 import { Schema } from "effect";
 import type { Effect, Types } from "effect";
-import { alias, eq, from, isNotNull, Table } from "effect-query-builder";
 
 const employeeSchema = Schema.Struct({
   id: Schema.Int,
