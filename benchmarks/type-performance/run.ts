@@ -4,13 +4,10 @@ import { fileURLToPath } from "node:url";
 
 import { workload } from "./workload.ts";
 
-const packageRoot = fileURLToPath(
-  new URL("../../packages/effect-query-builder/", import.meta.url)
-);
+const root = fileURLToPath(new URL("../../", import.meta.url));
 
 const searchPath = [
-  path.join(packageRoot, "node_modules", ".bin"),
-  fileURLToPath(new URL("../../node_modules/.bin", import.meta.url)),
+  path.join(root, "node_modules", ".bin"),
   process.env.PATH,
 ].join(path.delimiter);
 
@@ -21,7 +18,7 @@ if (tsrs === null) {
 }
 
 const tsc = Bun.which("tsc", { PATH: searchPath });
-const cache = path.join(packageRoot, ".cache");
+const cache = path.join(root, ".cache");
 
 await mkdir(cache, { recursive: true });
 
@@ -64,7 +61,7 @@ try {
     Bun.write(
       path.join(project, "tsconfig.json"),
       JSON.stringify({
-        extends: fileURLToPath(new URL("../../tsconfig.json", import.meta.url)),
+        extends: path.join(root, "tsconfig.json"),
         files: ["workload.ts"],
         include: [],
       })

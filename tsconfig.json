@@ -26,5 +26,5 @@
     "noUnusedParameters": false,
     "noPropertyAccessFromIndexSignature": false
   },
-  "exclude": ["packages/effect-query-builder/type-tests"]
+  "exclude": ["type-tests"]
 }

@@ -1,58 +1,199 @@
 # effect-query-builder
 
-A query builder for Effect SQL. The compiler kernel emits SQL and bind values for PostgreSQL, SQLite, and MySQL without opening a connection.
+A typed SQL query builder for Effect SQL. It compiles queries to SQL and bind parameters for PostgreSQL, SQLite, and MySQL, decodes results with Effect Schema, and runs as an Effect with `SqlClient`.
 
-## Nested relations
+## Agent instructions
 
-Put `multiset(query)` or `jsonObject(query)` in a SELECT projection to fetch parent and child rows in one SQL statement. Pass a second predicate to correlate the child with the current parent. The predicate is applied before the child is ordered and paginated. Use distinct table aliases when both queries refer to the same table. Wrap a compound child query with `.as()` and `from()` before correlating it.
+Copy this block into `AGENTS.md` or another agent guide, or point a coding agent at this section before writing queries.
+
+```markdown
+## Using effect-query-builder
+
+- Require `effect` 4.0.7 or newer and an Effect SQL driver layer such as `@effect/sql-pg`, `@effect/sql-sqlite-bun`, or `@effect/sql-mysql2`.
+- Define tables with `Table.fromSchema(name, Schema.Struct(...), options)` or `Table.fromModel(name, model, options)`. Reference columns through `table.c.<key>`, not `table.<key>`. Use `Table.withNaming("snake_case")` or pass a `(key: string) => string` function when physical column names differ from schema keys.
+- `Table.fromSchema` omits columns marked `{ autoIncrement: true }` or `{ generated: true }` from insert and update inputs. It marks columns with `{ default: "..." }` optional on insert.
+- Build reads with `from(table).select({ ... })` or `select({ ... }).from(table)`. Chain `.innerJoin(...)`, `.leftJoin(...)`, `.rightJoin(...)`, `.fullJoin(...)`, `.crossJoin(...)`, `.where(...)`, `.groupBy(...)`, `.having(...)`, `.orderBy(...)`, `.limit(...)`, and `.offset(...)`.
+- Yield any SELECT, write, or DDL builder as an Effect that requires `SqlClient`. On a SELECT query, use `.findOne()` for one row, `.findOneOption()` for an optional row, `.findNonEmpty()` for a nonempty array, or `.stream()` to stream rows.
+- Nest child queries inside `.select(...)` with `multiset(childQuery, predicate)` for an array of rows or `jsonObject(childQuery, predicate)` for the first row or `null`. Call `.toFragment(dialect)` when interpolating a query with nested projections into an Effect SQL template.
+- Build writes with `insertInto(table).values(...)`, `insertInto(table).fromSelect(...)`, `update(table).set(...).where(...)`, and `deleteFrom(table).where(...)`. Import builders from `effect-query-builder/pg`, `effect-query-builder/sqlite`, or `effect-query-builder/mysql` (or `mariadb` from `effect-query-builder/mysql`) when using `.onConflictDoNothing()`, `.onConflictDoUpdate(...)`, `.onDuplicateKeyUpdate(...)`, or `.returning(...)`.
+- Batch concurrent lookups with `findById(table, key)`, `findByGroup(table, key)`, or `query.toResolver(...)`, and call them with `SqlResolver.request(resolver)` from `effect/sql`.
+- Write schema migrations with `effect-query-builder/ddl` using `createTable`, `dropTable`, `createIndex`, `dropIndex`, and `alterTable`.
+- Use the exported expression helpers (`eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `and`, `or`, `not`, `inArray`, `notInArray`, `isNull`, `isNotNull`, `like`, `between`, `asc`, `desc`, `count`, `sum`, `avg`, `min`, `max`, `add`, `subtract`, `multiply`, `divide`), plus `/pg` helpers (`ilike`, `jsonbContains`, `jsonbGet`, `jsonbHasKey`, `jsonbText`) and `/sqlite` helpers (`jsonArrayLength`, `jsonExtract`, `jsonType`). Use `raw(schema, fragment)` only when no helper covers the SQL expression.
+- Compile SQL without a database connection using `selectQuery.compile(dialect)` or `yield* writeQuery.compile(dialect)`, where `dialect` is `"pg"`, `"sqlite"`, or `"mysql"`.
+```
+
+## Installation
+
+Install `effect-query-builder`, `effect` (4.0.7 or newer), and the Effect SQL driver for your database.
+
+```bash
+npm install effect-query-builder effect @effect/sql-pg
+```
+
+Replace `@effect/sql-pg` with `@effect/sql-sqlite-bun` or `@effect/sql-mysql2` when targeting SQLite or MySQL.
+
+## Define tables
+
+Define a table from an Effect `Schema.Struct` with `Table.fromSchema`, or from an Effect `Model` with `Table.fromModel`. Reference columns through `table.c`.
 
 ```ts
 import { Schema } from "effect";
-import {
-  desc,
-  eq,
-  from,
-  jsonObject,
-  multiset,
-  Table,
-} from "effect-query-builder";
+import { Table } from "effect-query-builder";
 
-const authors = Table.fromSchema("authors", Schema.Struct({ id: Schema.Int }));
+const users = Table.fromSchema(
+  "users",
+  Schema.Struct({
+    id: Schema.Int,
+    email: Schema.String,
+    active: Schema.Boolean,
+  }),
+  {
+    primaryKey: "id",
+    unique: [["email"]],
+    columns: {
+      id: { autoIncrement: true },
+      email: { sqlType: { mysql: "VARCHAR(255)" } },
+    },
+  }
+);
+
 const posts = Table.fromSchema(
   "posts",
-  Schema.Struct({ authorId: Schema.Int, id: Schema.Int, title: Schema.String })
+  Schema.Struct({
+    id: Schema.Int,
+    authorId: Schema.Int,
+    title: Schema.String,
+  }),
+  {
+    primaryKey: "id",
+    columns: {
+      id: { autoIncrement: true },
+    },
+  }
 );
+```
+
+## Query rows
+
+Build a SELECT query with `from` and chain clauses. Yield the query inside `Effect.gen` to run it against `SqlClient` and decode each row with its Effect Schema.
+
+```ts
+import { Effect } from "effect";
+import { desc, eq, from } from "effect-query-builder";
+
+const activeUsers = from(users)
+  .select({ id: users.c.id, email: users.c.email })
+  .where(eq(users.c.active, true))
+  .orderBy(desc(users.c.id))
+  .limit(20);
+
+const program = Effect.gen(function* () {
+  const rows = yield* activeUsers;
+  const first = yield* activeUsers.findOneOption();
+  return { first, rows };
+});
+```
+
+Use `.findOne()`, `.findOneOption()`, `.findNonEmpty()`, or `.stream()` to change the result shape. Call `.compile("pg" | "sqlite" | "mysql")` to inspect `{ sql, params }` without opening a connection, or `.toFragment(dialect)` to interpolate a query into an Effect SQL template.
+
+SQLite `RIGHT JOIN` and `FULL OUTER JOIN` require version 3.39 or later. [SQLite 3.39 release notes](https://sqlite.org/releaselog/3_39_0.html)
+
+## Nested relations
+
+Put `multiset(query, predicate)` or `jsonObject(query, predicate)` inside `.select(...)` to fetch parent and child rows in one SQL statement.
+
+```ts
+import { desc, eq, from, jsonObject, multiset } from "effect-query-builder";
 
 const authorPosts = from(posts)
   .select({ id: posts.c.id, title: posts.c.title })
   .orderBy(desc(posts.c.id));
-const matchAuthor = eq(posts.c.authorId, authors.c.id);
 
-const query = from(authors).select({
-  id: authors.c.id,
-  latest: jsonObject(authorPosts, matchAuthor),
+const matchAuthor = eq(posts.c.authorId, users.c.id);
+
+const authorsWithPosts = from(users).select({
+  id: users.c.id,
+  latestPost: jsonObject(authorPosts, matchAuthor),
   posts: multiset(authorPosts.limit(3), matchAuthor),
 });
 ```
 
-`multiset` returns an empty array when the child query has no rows. `jsonObject` returns the first child row or `null`, including when the child has `LIMIT 0`. Child projections use their existing Effect Schema decoders at every level. A native SQL timestamp without a time zone decodes as UTC for `Schema.Date`. For binary columns, project a JSON-compatible text value and use a matching codec such as `Schema.Uint8ArrayFromHex`. SQLite rejects raw BLOB values in JSON objects. [SQLite JSON functions](https://www.sqlite.org/json1.html#jobj)
+`multiset` returns an empty array when no child rows match. `jsonObject` returns the first matching child row or `null`, including when the child has `LIMIT 0`. The correlation predicate filters child rows before ordering and pagination. Use distinct table aliases when both queries refer to the same table. Wrap a compound child query with `.as()` and `from()` before correlating it.
 
-On PostgreSQL, SQLite, and MySQL, the child's `ORDER BY` determines array order and `LIMIT` bounds the rows included in the array. Add a unique tie-breaker to `ORDER BY` when you need stable ordering among equal sort keys. With no `ORDER BY`, row order is unspecified. Correlated derived tables require MySQL 8.0.14 or newer. For an ordered MySQL `DISTINCT` child, include its sort expressions in the child projection. Reuse the same expression in the projection and in `orderBy` when the sort key is computed. [MySQL derived tables](https://dev.mysql.com/doc/refman/8.0/en/derived-tables.html)
+Child projections use their Effect Schema decoders at every level. A native SQL timestamp without a time zone decodes as UTC for `Schema.Date`. For binary columns, project a JSON-compatible text value and use a matching codec such as `Schema.Uint8ArrayFromHex`. SQLite rejects raw BLOB values in JSON objects. [SQLite JSON functions](https://www.sqlite.org/json1.html#jobj)
 
-Use `.toFragment(dialect)` to interpolate a query that contains a nested projection into an Effect SQL template.
+On PostgreSQL, SQLite, and MySQL, the child's `ORDER BY` determines array order and `LIMIT` bounds the rows included in the array. Add a unique tie-breaker to `ORDER BY` for stable ordering among equal sort keys. With no `ORDER BY`, row order is unspecified. Correlated derived tables require MySQL 8.0.14 or newer. For an ordered MySQL `DISTINCT` child, include its sort expressions in the child projection. Reuse the same expression in the projection and in `orderBy` when the sort key is computed. [MySQL derived tables](https://dev.mysql.com/doc/refman/8.0/en/derived-tables.html)
+
+Use `.toFragment(dialect)` to interpolate a query with nested projections into an Effect SQL template.
+
+## Write queries
+
+Use `insertInto`, `update`, and `deleteFrom` for writes. Import them from `effect-query-builder/pg`, `effect-query-builder/sqlite`, or `effect-query-builder/mysql` to enable dialect-specific clauses such as upserts and `RETURNING`.
+
+```ts
+import { Effect } from "effect";
+import { eq } from "effect-query-builder";
+import { deleteFrom, insertInto, update } from "effect-query-builder/pg";
+
+const writeProgram = Effect.gen(function* () {
+  const created = yield* insertInto(users)
+    .values({ email: "ada@example.com", active: true })
+    .onConflictDoUpdate("email", ({ incoming }) => ({
+      active: incoming("active"),
+    }))
+    .returning();
+
+  yield* update(users)
+    .set({ active: false })
+    .where(eq(users.c.email, "ada@example.com"));
+
+  yield* deleteFrom(users).where(eq(users.c.active, false));
+
+  return created;
+});
+```
+
+PostgreSQL and SQLite support `.onConflictDoNothing()`, `.onConflictDoUpdate(target, patch)`, and `.returning(...)`. MySQL supports `.onDuplicateKeyUpdate(patch)`, and the `mariadb` export from `effect-query-builder/mysql` enables `RETURNING` on inserts and deletes for MariaDB 10.5 or newer. Use `.returning()` to decode the full table row or pass a projection to decode selected fields. [MariaDB 10.5 release notes](https://mariadb.com/docs/release-notes/community-server/old-releases/10.5/what-is-mariadb-105)
+
+The upsert callback can combine existing column values with incoming ones.
+
+```ts
+import { Schema } from "effect";
+import { add, Table } from "effect-query-builder";
+import { insertInto } from "effect-query-builder/pg";
+
+const counters = Table.fromSchema(
+  "counters",
+  Schema.Struct({ id: Schema.Int, hits: Schema.Int }),
+  { primaryKey: "id" }
+);
+
+const upsert = insertInto(counters)
+  .values({ id: 1, hits: 3 })
+  .onConflictDoUpdate("id", ({ target, incoming }) => ({
+    hits: add(target.c.hits, incoming("hits")),
+  }))
+  .returning({ hits: counters.c.hits });
+```
+
+Use `.values(rowOrRows)` for decoded input rows. For `INSERT SELECT`, call `.fromSelect(query)` and give each scalar projection the logical key of its destination column. Destinations with whole-row schema checks require `.values()`.
+
+In SQLite, every row in a bulk insert must supply the same nonempty set of columns. SQLite rejects `DEFAULT VALUES` with `ON CONFLICT`. [SQLite INSERT syntax](https://www.sqlite.org/lang_insert.html)
+
+Yielding `.compile(dialect)` encodes write inputs and returns SQL and bind parameters without a client. When interpolating a scoped or dialect-specific SELECT into an Effect SQL template, use `.toFragment(dialect)` with the client dialect. Running the builder directly as an Effect checks the dialect against `SqlClient`.
 
 ## Batched lookups
 
-Create a resolver once and reuse it for concurrent lookups. `findById(table, key)` and `findByGroup(table, key)` use the column schema to encode request values and the table schema to decode rows.
+Create a resolver once with `findById`, `findByGroup`, or `query.toResolver(...)`, then call it concurrently with `SqlResolver.request`. `findById(table, key)` and `findByGroup(table, key)` use the column schema to encode request values and the table schema to decode rows.
 
 ```ts
 import { Effect } from "effect";
 import { findById } from "effect-query-builder";
 import { SqlResolver } from "effect/sql";
 
-// Reuse the posts table from the nested relations example.
-const postsById = findById(posts, "id");
-const loadPosts = Effect.forEach([3, 1, 2], SqlResolver.request(postsById), {
+const postById = findById(posts, "id");
+
+const loadPosts = Effect.forEach([1, 2, 3], SqlResolver.request(postById), {
   concurrency: "unbounded",
 });
 ```
@@ -75,77 +216,43 @@ const titlesById = from(posts)
 
 The batch callback receives schema-encoded request values. The `findById` mode matches rows by `resultId`. The `grouped` mode uses `requestGroupKey` and `resultGroupKey` to match each request to one or more rows. Both modes fail a missing lookup with `NoSuchElementError`. The `ordered` mode expects one row per request in the same order as the encoded requests.
 
-Effect batches concurrent requests to the same resolver by default. The library requires Effect 4.0.7 or newer for transaction isolation when the batch query supplies its own SQL client. A resolver keeps requests inside `sql.withTransaction` in a separate batch from requests outside it. Use separate resolver instances for separate databases or tenant contexts.
-
-## Write queries
-
-Build writes with `insertInto(table).values(rowOrRows)`, `update(table).set(patch)`, and `deleteFrom(table)`. Use `.where(predicate)` on updates and deletes. Writes are Effects that use `SqlClient`. Running `.compile(dialect)` as an Effect encodes the inputs and returns SQL and binds without a client.
-
-```ts
-import { Schema } from "effect";
-import { add, Table } from "effect-query-builder";
-import { insertInto } from "effect-query-builder/pg";
-
-const counters = Table.fromSchema(
-  "counters",
-  Schema.Struct({ id: Schema.Int, hits: Schema.Int }),
-  { primaryKey: "id" }
-);
-
-const upsert = insertInto(counters)
-  .values({ id: 1, hits: 3 })
-  .onConflictDoUpdate("id", ({ target, incoming }) => ({
-    hits: add(target.c.hits, incoming("hits")),
-  }))
-  .returning({ hits: counters.c.hits });
-```
-
-For `INSERT … SELECT`, call `.fromSelect(query)` and give each scalar projection the logical key of its destination column. Use `.values()` with decoded rows for destinations with whole-row schema checks.
-
-In SQLite, every row in a bulk batch must supply the same nonempty set of columns. SQLite rejects `DEFAULT VALUES` with `ON CONFLICT`. [SQLite `INSERT` syntax](https://www.sqlite.org/lang_insert.html)
-
-The `/pg`, `/sqlite`, and `/mysql` entry points scope builders to those dialects. PostgreSQL and SQLite support `.onConflictDoNothing()` and `.onConflictDoUpdate(target, patch)`. MySQL supports `.onDuplicateKeyUpdate(patch)`. Use `.returning()` to decode the full table row or pass a projection to decode selected fields. The `mariadb` export from `/mysql` enables `INSERT … RETURNING` and `DELETE … RETURNING` on MariaDB 10.5 or later. [MariaDB 10.5 release notes](https://mariadb.com/docs/release-notes/community-server/old-releases/10.5/what-is-mariadb-105)
-
-When interpolating a scoped or dialect-specific SELECT into an Effect SQL template, use `.toFragment(dialect)` with the dialect of the client that will run the statement. Running the builder directly as an Effect checks the dialect against `SqlClient`.
+Effect batches concurrent requests to the same resolver by default. Transaction isolation requires Effect 4.0.7 or newer when the batch query supplies its own SQL client. A resolver keeps requests inside `sql.withTransaction` in a separate batch from requests outside it. Use separate resolver instances for separate databases or tenant contexts.
 
 ## Migrations
 
-Import `effect-query-builder/ddl` to use table definitions in an Effect SQL migration. Each DDL operation is an Effect that uses the active `SqlClient` to select its dialect. Load migration files with `fromFileSystem` from `effect/sql/MigratorFileSystem`, or pass the Effects to `Migrator.fromRecord`. Call `.toFragment(dialect)` to interpolate an operation into an Effect SQL template.
+Import `effect-query-builder/ddl` to reuse table definitions inside Effect SQL migrations. Each DDL operation uses the active `SqlClient` to select its dialect. Load migration files with `fromFileSystem` from `effect/sql/MigratorFileSystem` or pass the Effects to `Migrator.fromRecord`. Call `.toFragment(dialect)` to interpolate an operation into an Effect SQL template.
 
 ```ts
-import { Effect, Schema } from "effect";
-import { Table } from "effect-query-builder";
+import { Effect } from "effect";
 import * as Ddl from "effect-query-builder/ddl";
-
-const users = Table.fromSchema(
-  "users",
-  Schema.Struct({ id: Schema.Int, email: Schema.String }),
-  {
-    primaryKey: "id",
-    columns: {
-      id: { autoIncrement: true },
-      email: { sqlType: { mysql: "VARCHAR(255)" } },
-    },
-  }
-);
 
 export default Effect.gen(function* () {
   yield* Ddl.createTable(users, { ifNotExists: true });
-  yield* Ddl.createIndex(users, {
-    name: "users_email_idx",
-    columns: [users.c.email],
-    unique: true,
+  yield* Ddl.createTable(posts, { ifNotExists: true });
+  yield* Ddl.createIndex(posts, {
+    name: "posts_author_idx",
+    columns: [posts.c.authorId],
   });
 });
 ```
 
-`createTable` uses the table's physical names, SQL types, nullability, defaults, and constraints. Put `autoIncrement: true` on a single-column integer primary key to generate values in the database. For `Table.fromModel`, define the model's write variants with `Model.GeneratedByDb` so inserts and updates omit that field. Column `default` and `sqlType` overrides are SQL written by the migration author. Foreign keys accept columns from table definitions and SQL actions such as `onDelete: "CASCADE"` and `onUpdate: "RESTRICT"`.
+`createTable` uses the table's physical names, SQL types, nullability, defaults, and constraints. Put `autoIncrement: true` on a single-column integer primary key to generate values in the database. For `Table.fromModel`, define the model's write variants with `Model.GeneratedByDb` so inserts and updates omit that field. Column `default` and `sqlType` overrides contain SQL written by the migration author. For example, `sqlType: { mysql: "VARCHAR(255)" }` overrides a column's inferred type on MySQL. Foreign keys accept columns from table definitions and SQL actions such as `onDelete: "CASCADE"` and `onUpdate: "RESTRICT"`.
 
-Pass the same index definition to `dropIndex`. For `alterTable(table).addColumn(column)`, use the table definition that includes the new column. To rename or drop a column, pass its reference from the definition before the change. The second argument to `renameColumn` is the new physical name. PostgreSQL and MySQL also support `addConstraint` and `dropConstraint` for primary keys, unique constraints, and foreign keys.
+The `/ddl` entry point also exports `dropTable`, `dropIndex`, and `alterTable`. Pass the same index definition to `dropIndex`. For `alterTable(table).addColumn(column)`, use the definition that includes the new column. To rename or drop a column, pass its reference from the definition before the change. The second argument to `renameColumn` is the new physical name. PostgreSQL and MySQL also support `addConstraint` and `dropConstraint` for primary keys, unique constraints, and foreign keys.
 
 TypeScript checks schema keys and literal column name overrides. When a name comes from the naming function or another runtime value, the builder checks the column reference before sending SQL.
 
-SQLite DDL uses `main` when the table definition omits its schema. Pass an explicit schema for an attached or temporary database. SQLite requires a table rebuild to add or drop table constraints. [SQLite name resolution](https://sqlite.org/lang_naming.html) [SQLite `ALTER TABLE`](https://sqlite.org/lang_altertable.html)
+SQLite DDL uses `main` when the table definition omits its schema. Pass an explicit schema for an attached or temporary database. SQLite requires a table rebuild to add or drop table constraints. [SQLite name resolution](https://sqlite.org/lang_naming.html) [SQLite ALTER TABLE](https://sqlite.org/lang_altertable.html)
+
+## Entry points
+
+| Import path | Purpose |
+| --- | --- |
+| `effect-query-builder` | Tables, dialect-neutral SELECT and write builders, expressions, nested relations, and resolvers |
+| `effect-query-builder/pg` | PostgreSQL-scoped builders and expressions (`ilike`, `jsonb*`) |
+| `effect-query-builder/sqlite` | SQLite-scoped builders and expressions (`jsonExtract`, `jsonType`, `jsonArrayLength`) |
+| `effect-query-builder/mysql` | MySQL-scoped builders and the `mariadb` write builder |
+| `effect-query-builder/ddl` | Schema DDL helpers (`createTable`, `dropTable`, `createIndex`, `dropIndex`, `alterTable`) |
 
 ## Development
 
@@ -191,6 +298,4 @@ The script runs `lsc check --backend=dafny`. Dafny checks the annotated function
 - Table metadata checks cover duplicate column names, omission of generated columns from writes, and uniform inferred storage.
 - DDL checks cover defaults, primary key nullability, identity columns, and PostgreSQL serial types. They also cover SQLite schema defaults and name comparison, matching foreign key arity and qualified targets, and dialect restrictions on foreign key actions and `ALTER TABLE`.
 
-SQLite `RIGHT JOIN` and `FULL OUTER JOIN` require version 3.39 or later. [SQLite 3.39 release notes](https://sqlite.org/releaselog/3_39_0.html)
-
-After editing the annotated TypeScript, use `lsc regen --backend=dafny --extra-flags=--isolate-assertions packages/effect-query-builder/src/kernel/invariants.ts` to update the generated Dafny while carrying over the proof.
+After editing the annotated TypeScript, use `lsc regen --backend=dafny --extra-flags=--isolate-assertions src/kernel/invariants.ts` to update the generated Dafny while carrying over the proof.
