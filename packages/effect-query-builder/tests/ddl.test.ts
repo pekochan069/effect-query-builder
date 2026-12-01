@@ -633,6 +633,30 @@ test.each([
   }
 );
 
+test("SQLite foreign keys match explicit ASCII schema casing to the default schema", () => {
+  using database = new Database(":memory:");
+
+  const parent = Table.fromSchema(
+    { schema: "MaIn", name: "parent" },
+    Schema.Struct({ id: Schema.Int }),
+    { primaryKey: "id" }
+  );
+
+  const child = Table.fromSchema(
+    "child",
+    Schema.Struct({ parentId: Schema.Int }),
+    { foreignKeys: [{ columns: ["parentId"], references: [parent.c.id] }] }
+  );
+
+  database.run("PRAGMA foreign_keys = ON");
+  database.run(sqliteSql(Ddl.createTable(parent)));
+  database.run(sqliteSql(Ddl.createTable(child)));
+
+  expect(() => database.run("INSERT INTO child VALUES (1)")).toThrow(
+    /FOREIGN KEY constraint failed/u
+  );
+});
+
 test("SQLite rejects foreign keys between attached schemas that only differ by non-ASCII case", () => {
   const parent = Table.fromSchema(
     { schema: "Ä", name: "parent" },

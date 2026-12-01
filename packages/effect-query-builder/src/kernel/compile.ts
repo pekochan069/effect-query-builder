@@ -14,9 +14,16 @@ import type {
 } from "./ast.ts";
 import { UnsupportedDialectClauseError } from "./errors.ts";
 import {
+  allowsDialectSpecificSyntax,
+  allowsPgRowLock,
+  emptyMembershipPredicate,
+  normalizeFirstRowLimit,
+  isValidSqlIdentifier,
+  offsetOnlyLimit,
   projectionAlias,
   quoteWithDoubledDelimiter,
   renderTokens,
+  stringLiteralStyle,
   supportsClause,
 } from "./invariants.ts";
 import type { SqlToken } from "./invariants.ts";
@@ -57,20 +64,16 @@ const pgOperators = new Set<
   Extract<Expression, { kind: "binary" }>["operator"]
 >(["ILIKE", "->", "->>", "@>", "?"]);
 
-const offsetOnlyLimit = {
-  pg: "",
-  portable: " LIMIT 9223372036854775807",
-  sqlite: " LIMIT -1",
-  mysql: " LIMIT 18446744073709551615",
-} satisfies Record<SqlDialect | "portable", string>;
-
 export type CompileTarget =
   | SqlDialect
   | { readonly dialect: SqlDialect; readonly compatibility: "portable" }
   | { readonly dialect: "mysql"; readonly mariadbReturning: boolean };
 
 export const firstRowLimit = (limit: number | undefined) =>
-  limit === undefined || (Number.isSafeInteger(limit) && limit > 1) ? 1 : limit;
+  normalizeFirstRowLimit(
+    limit,
+    limit !== undefined && Number.isSafeInteger(limit)
+  );
 
 const mysqlNestedOrder = <Raw>(query: SelectStatement<Raw>) => {
   const orderBy = (query.sets?.length ?? 0) > 0 ? undefined : query.orderBy;
@@ -239,7 +242,7 @@ class Compiler<Raw> {
   }
 
   #identifier(name: string) {
-    if (name.length === 0 || name.includes("\0")) {
+    if (!isValidSqlIdentifier(name)) {
       throw new TypeError(
         "SQL identifiers must be non-empty and contain no NUL"
       );
@@ -277,11 +280,10 @@ class Compiler<Raw> {
       return;
     }
 
-    const hasBackslash = value.includes("\\");
-    const hasNul = value.includes("\0");
+    const style = stringLiteralStyle(this.#dialect, value);
 
-    if (this.#dialect === "mysql") {
-      if (hasBackslash || hasNul || value.includes("\u001A")) {
+    switch (style) {
+      case "mysqlHex": {
         const hex = Array.from(new TextEncoder().encode(value), (byte) =>
           byte.toString(16).padStart(2, "0")
         ).join("");
@@ -290,21 +292,33 @@ class Compiler<Raw> {
 
         return;
       }
-    } else if (hasNul) {
-      throw new TypeError(
-        `${this.#dialect} string literals cannot contain NUL`
-      );
+
+      case "unsupportedNul": {
+        throw new TypeError(
+          `${this.#dialect} string literals cannot contain NUL`
+        );
+      }
+
+      case "postgresEscape": {
+        this.#text(
+          `E${quoteWithDoubledDelimiter(value.replaceAll("\\", "\\\\"), "'")}`
+        );
+
+        return;
+      }
+
+      case "quoted": {
+        this.#text(quoteWithDoubledDelimiter(value, "'"));
+        break;
+      }
+
+      default: {
+        const unhandled: never = style;
+        throw new TypeError(
+          `Unsupported SQL literal style: ${String(unhandled)}`
+        );
+      }
     }
-
-    if (this.#dialect === "pg" && hasBackslash) {
-      this.#text(
-        `E${quoteWithDoubledDelimiter(value.replaceAll("\\", "\\\\"), "'")}`
-      );
-
-      return;
-    }
-
-    this.#text(quoteWithDoubledDelimiter(value, "'"));
   }
 
   #numberLiteral(value: number) {
@@ -505,8 +519,13 @@ class Compiler<Raw> {
     values,
     negate,
   }: Extract<Expression<Raw>, { kind: "in" }>) {
-    if (!("kind" in values) && values.length === 0) {
-      this.#text(negate === true ? "(1 = 1)" : "(1 = 0)");
+    const emptyPredicate =
+      "kind" in values
+        ? ""
+        : emptyMembershipPredicate(values.length, negate === true);
+
+    if (emptyPredicate !== "") {
+      this.#text(emptyPredicate);
 
       return;
     }
@@ -629,7 +648,13 @@ class Compiler<Raw> {
       );
     }
 
-    if (this.#profile === "portable" || !dialects.includes(dialect)) {
+    if (
+      !allowsDialectSpecificSyntax(
+        dialect,
+        this.#profile === "portable",
+        dialects
+      )
+    ) {
       throw new UnsupportedDialectClauseError(
         `${sql} is unsupported by the ${this.#profile} dialect profile`
       );
@@ -928,7 +953,7 @@ class Compiler<Raw> {
     if (limit !== undefined) {
       this.#limitValue("LIMIT", limit);
     } else if (offset !== undefined) {
-      this.#text(offsetOnlyLimit[this.#dialect ?? "portable"]);
+      this.#text(offsetOnlyLimit(this.#dialect ?? "portable"));
     }
 
     if (offset !== undefined) {
@@ -940,9 +965,11 @@ class Compiler<Raw> {
 
       if (
         this.#dialect === "pg" &&
-        ((distinct !== undefined && distinct !== false) ||
-          query.groupBy !== undefined ||
-          query.having !== undefined)
+        !allowsPgRowLock(
+          distinct !== undefined && distinct !== false,
+          query.groupBy !== undefined,
+          query.having !== undefined
+        )
       ) {
         throw new UnsupportedDialectClauseError(
           "PostgreSQL FOR UPDATE requires a SELECT without DISTINCT, GROUP BY, or HAVING"

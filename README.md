@@ -158,7 +158,7 @@ bun test
 
 The nested relation and DDL migration integration tests always run on SQLite. Set `EQB_TEST_POSTGRES_URL` and `EQB_TEST_MYSQL_URL` to dedicated test databases to run the same cases on PostgreSQL and MySQL with `bun test`.
 
-## Verify the compiler kernel
+## Verify the SQL compiler
 
 Install Node.js and [Dafny 4.11.0](https://github.com/dafny-lang/dafny/releases/tag/v4.11.0), then run these commands from the repository root.
 
@@ -167,7 +167,14 @@ npm install --global lemmascript@0.6.14
 lsc check --backend=dafny
 ```
 
-The Dafny proof checks the kernel functions the compiler calls. Identifier delimiters are paired inside quotes, bind tokens produce one placeholder and one parameter in order, and distinct projection indices produce distinct aliases. The capability proof checks `FULL OUTER JOIN` and `RETURNING` for each dialect profile.
+Dafny checks the annotated functions in the TypeScript files listed in `LemmaScript-files.txt`.
+
+- SQL rendering preserves quoted content, doubles delimiters, and emits one placeholder and parameter per bind token in order. It rejects empty identifiers and identifiers that contain NUL. The proofs cover string literal forms and the results of empty `AND`, `OR`, `IN`, and `NOT IN`.
+- Clause checks cover first-row and offset-only limits, dialect support for `FULL OUTER JOIN` and `RETURNING`, and PostgreSQL restrictions on `FOR UPDATE` with `DISTINCT`, `GROUP BY`, or `HAVING`.
+- SELECT checks cover distinct projection aliases, column scope, outer join nullability, and which projection layouts and encodings can appear together in a set operation.
+- Write checks cover `INSERT SELECT` projection shape, alias order and nullability, bulk insert column order, distinct target columns, and dialect restrictions. They reject writes that would bypass whole-row validation.
+- Table metadata checks cover duplicate column names, omission of generated columns from writes, and uniform inferred storage.
+- DDL checks cover defaults, primary key nullability, identity columns, and PostgreSQL serial types. They also cover SQLite schema defaults and name comparison, matching foreign key arity and qualified targets, and dialect restrictions on foreign key actions and `ALTER TABLE`.
 
 SQLite `RIGHT JOIN` and `FULL OUTER JOIN` require version 3.39 or later. [SQLite 3.39 release notes](https://sqlite.org/releaselog/3_39_0.html)
 

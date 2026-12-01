@@ -45,6 +45,16 @@ import type { OperandDialect, QueryOperand } from "./select.ts";
 import { isColumn } from "./table.ts";
 import type { Column, RowSchema, TableSource } from "./table.ts";
 import {
+  acceptsInsertNullability,
+  hasDistinctWriteColumns,
+  hasNamedScalarProjection,
+  matchesInsertAliases,
+  matchesWriteDialect,
+  preservesWriteChecks,
+  selectWrittenColumns,
+  useMariaDbRendering,
+} from "./write-invariants.ts";
+import {
   checkWriteReferences,
   encodeWriteRow,
   requiredWriteKeys,
@@ -421,9 +431,10 @@ const insertRows = (table: TableSource, rows: readonly WriteRow[]) =>
       encoded.flatMap((row) => row.map(({ column }) => column))
     );
 
-    const columns = Object.values(table.c)
-      .map(({ name }) => name)
-      .filter((name) => columnNames.has(name));
+    const columns = selectWrittenColumns(
+      Object.values(table.c).map(({ name }) => name),
+      columnNames
+    );
 
     if (!Arr.isReadonlyArrayNonEmpty(columns)) {
       return {
@@ -454,7 +465,7 @@ const insertRows = (table: TableSource, rows: readonly WriteRow[]) =>
   });
 
 const insertSelect = (table: TableSource, query: QueryOperand) => {
-  if (table.insert.ast.checks !== undefined) {
+  if (!preservesWriteChecks(table.insert.ast.checks !== undefined, false)) {
     return Effect.fail(
       new WriteInputError({
         message: "INSERT SELECT cannot be used with whole-row write checks",
@@ -472,11 +483,11 @@ const insertSelect = (table: TableSource, query: QueryOperand) => {
     const { ast, plan, selection } = query[QueryTypeId]();
     const keys = Object.keys(plan.fields);
 
-    if (
-      !Arr.isReadonlyArrayNonEmpty(keys) ||
-      (!isSource(selection) && keys.length !== Object.keys(selection).length) ||
-      plan.columns.some(({ slot }) => slot.path.length > 1)
-    ) {
+    const selectionCount = isSource(selection)
+      ? keys.length
+      : Object.keys(selection).length;
+
+    if (!hasNamedScalarProjection(keys.length, selectionCount, plan.columns)) {
       return yield* new WriteInputError({
         message: "INSERT SELECT requires named scalar projections",
       });
@@ -513,7 +524,7 @@ const insertSelect = (table: TableSource, query: QueryOperand) => {
 
       const targetNullable = inferColumnStorage(target.ast).nullable;
 
-      if (sourceNullable && !targetNullable) {
+      if (!acceptsInsertNullability(sourceNullable, targetNullable)) {
         return yield* new WriteInputError({
           message: `INSERT SELECT cannot write nullable projection ${key}`,
         });
@@ -532,11 +543,7 @@ const insertSelect = (table: TableSource, query: QueryOperand) => {
       });
     }
 
-    const direct =
-      ast.projections.length === selectedAliases.length &&
-      ast.projections.every(
-        ({ alias }, index) => alias === selectedAliases[index]
-      );
+    const direct = matchesInsertAliases(ast.projections, selectedAliases);
 
     return {
       columns,
@@ -629,7 +636,7 @@ const conflictColumns = (
 
     if (
       !Arr.isReadonlyArrayNonEmpty(columns) ||
-      new Set(columns).size !== columns.length
+      !hasDistinctWriteColumns(columns)
     ) {
       return yield* new WriteInputError({
         message: "A conflict target needs distinct columns",
@@ -865,7 +872,7 @@ class Write extends Effectable.Class<
     const op = operation[kind];
     const locked = this.#state.dialect;
 
-    if (locked !== undefined && dialect !== locked) {
+    if (!matchesWriteDialect(dialect, locked)) {
       return unsupportedDialect(
         op,
         `${op} scoped to ${locked} is unsupported by the ${dialect} dialect`
@@ -879,7 +886,7 @@ class Write extends Effectable.Class<
           : name.toLowerCase()
       );
 
-      if (new Set(names).size !== names.length) {
+      if (!hasDistinctWriteColumns(names)) {
         return Effect.fail(
           new WriteInputError({
             message: `Write target column names must be distinct in ${dialect}`,
@@ -888,10 +895,9 @@ class Write extends Effectable.Class<
       }
     }
 
-    const target: CompileTarget =
-      mariadb && dialect === "mysql"
-        ? { dialect, mariadbReturning: true }
-        : dialect;
+    const target: CompileTarget = useMariaDbRendering(dialect, mariadb)
+      ? { dialect: "mysql", mariadbReturning: true }
+      : dialect;
 
     return flatMap(build, (statement) => {
       try {

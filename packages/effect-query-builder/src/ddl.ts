@@ -17,6 +17,7 @@ import {
   requireTable,
 } from "./ddl-compile.ts";
 import type { ForeignKeyTarget, TableDefinition } from "./ddl-compile.ts";
+import { supportsAlterTableConstraints } from "./ddl-invariants.ts";
 import { getClientDialect, unsupportedDialect } from "./dialect.ts";
 import type { SqlDialect } from "./kernel/compile.ts";
 
@@ -181,7 +182,7 @@ const mysqlDropConstraint = {
 } satisfies Record<ConstraintKind, string>;
 
 const requireAlterConstraints = (dialect: SqlDialect, kind: ConstraintKind) => {
-  if (dialect === "sqlite") {
+  if (!supportsAlterTableConstraints(dialect)) {
     throw new DdlInputError(
       "SQLite does not support adding or dropping table constraints with ALTER TABLE"
     );
@@ -205,7 +206,7 @@ export const alterTable = <const T extends TableDefinition>(table: T) => {
       statement((dialect) => {
         requireColumn(table, column);
 
-        if (dialect === "sqlite" && column.autoIncrement) {
+        if (!supportsAlterTableConstraints(dialect) && column.autoIncrement) {
           throw new DdlInputError(
             "SQLite does not support adding an autoIncrement column with ALTER TABLE"
           );

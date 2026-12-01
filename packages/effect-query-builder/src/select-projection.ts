@@ -27,6 +27,10 @@ import type {
 } from "./kernel/ast.ts";
 import { projectionAlias } from "./kernel/invariants.ts";
 import {
+  areSetEncodingsCompatible,
+  sameProjectionLayout,
+} from "./select-invariants.ts";
+import {
   derivedDefinition,
   isDerivedSource,
   isSource,
@@ -399,10 +403,6 @@ const projectionEncoding: (
   };
 };
 
-const matchesPredicate = (predicate: ProjectionSlot, other: ProjectionSlot) =>
-  predicate.booleanCodec === "predicate" &&
-  (other.encoding === "boolean" || other.booleanCodec === "bit");
-
 const requiresMarkers = (
   marker: string | undefined,
   inherited: readonly string[] = []
@@ -490,15 +490,15 @@ export const withNumericSetTransport: (
 const projectionLayout = (columns: readonly ProjectionColumn[]) => {
   const positions = new Map(columns.map(({ alias }, index) => [alias, index]));
 
-  return JSON.stringify(
-    columns.map(({ slot: { role, path, markers } }) => [
-      role,
-      path,
+  return columns.map(({ slot: { role, path, markers } }) => ({
+    role,
+    path,
+    markers:
       markers
         ?.map((marker) => positions.get(marker))
-        .filter(Predicate.isNumber) ?? [],
-    ])
-  );
+        .filter(Predicate.isNumber)
+        .map(String) ?? [],
+  }));
 };
 
 const assertCompatibleEncoding = (
@@ -509,13 +509,7 @@ const assertCompatibleEncoding = (
     left.some(({ slot }, index) => {
       const other = right[index]?.slot;
 
-      return (
-        slot.encoding !== undefined &&
-        other?.encoding !== undefined &&
-        slot.encoding !== other.encoding &&
-        !matchesPredicate(slot, other) &&
-        !matchesPredicate(other, slot)
-      );
+      return other !== undefined && !areSetEncodingsCompatible(slot, other);
     })
   ) {
     throw new TypeError(
@@ -574,7 +568,12 @@ export const alignSetProjection: (
   right: ProjectionPlan,
   query: SelectStatement<Statement.Fragment>
 ) => SelectStatement<Statement.Fragment> = (left, right, query) => {
-  if (projectionLayout(left.columns) === projectionLayout(right.columns)) {
+  if (
+    sameProjectionLayout(
+      projectionLayout(left.columns),
+      projectionLayout(right.columns)
+    )
+  ) {
     assertCompatibleEncoding(left.columns, right.columns);
 
     return query;
@@ -591,7 +590,12 @@ export const alignSetProjection: (
     ({ alias }) => !rightMarkers.has(alias)
   );
 
-  if (projectionLayout(leftColumns) !== projectionLayout(rightColumns)) {
+  if (
+    !sameProjectionLayout(
+      projectionLayout(leftColumns),
+      projectionLayout(rightColumns)
+    )
+  ) {
     throw incompatibleLayout();
   }
 

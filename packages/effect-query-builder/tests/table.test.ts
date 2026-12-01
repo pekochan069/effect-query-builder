@@ -425,6 +425,38 @@ test.each([
   ).toThrow(TypeError);
 });
 
+test.each([
+  ["name", { schema: "main", name: "editors" }],
+  ["schema", { schema: "archive", name: "owners" }],
+])("rejects foreign key targets with a different table %s", (_, identifier) => {
+  const owners = Table.fromSchema(
+    { schema: "main", name: "owners" },
+    Schema.Struct({ id: Schema.Int })
+  );
+
+  const other = Table.fromSchema(
+    identifier,
+    Schema.Struct({ editorId: Schema.Int })
+  );
+
+  expect(() =>
+    Table.fromSchema(
+      "posts",
+      Schema.Struct({ ownerId: Schema.Int, editorId: Schema.Int }),
+      {
+        foreignKeys: [
+          {
+            columns: ["ownerId", "editorId"],
+            references: [owners.c.id, other.c.editorId],
+          },
+        ],
+      }
+    )
+  ).toThrow(
+    "Foreign keys must reference the same number of columns in one table"
+  );
+});
+
 test("rejects repeated physical foreign key target columns", () => {
   const identifier = { schema: "main", name: "owners" };
 

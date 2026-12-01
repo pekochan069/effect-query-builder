@@ -150,6 +150,7 @@ test("evaluates predicate operators and preserves raw fragment precedence", () =
 
   const result = selectExpressions(db, [
     ["and", and(match, different)],
+    ["andEmpty", and()],
     ["between", between(amount, 7, 9)],
     ["greater", gt(amount, 8)],
     ["greaterOrEqual", gte(amount, 8)],
@@ -164,11 +165,13 @@ test("evaluates predicate operators and preserves raw fragment precedence", () =
     ["notIn", notInArray(amount, [2, 8])],
     ["notInEmpty", notInArray(amount, [])],
     ["or", or(match, different)],
+    ["orEmpty", or()],
     ["raw", and(grouped, falseSql)],
   ]);
 
   expect(result).toEqual({
     and: false,
+    andEmpty: true,
     between: true,
     greater: false,
     greaterOrEqual: true,
@@ -183,6 +186,7 @@ test("evaluates predicate operators and preserves raw fragment precedence", () =
     notIn: false,
     notInEmpty: true,
     or: true,
+    orEmpty: false,
     raw: false,
   });
 });

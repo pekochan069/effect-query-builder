@@ -6,6 +6,7 @@ import { inferColumnStorage } from "./column-storage.ts";
 import type { CheckDialect, ImplicitDialectExpression } from "./dialect.ts";
 import type { Expression as ExpressionNode } from "./kernel/ast.ts";
 import type { SqlDialect } from "./kernel/compile.ts";
+import { emptyLogicalIdentity } from "./kernel/invariants.ts";
 import { isColumn } from "./table.ts";
 import type { Column } from "./table.ts";
 
@@ -398,7 +399,7 @@ const logical =
 
     let node: Node =
       first === undefined
-        ? { kind: "booleanLiteral", value: operator === "AND" }
+        ? { kind: "booleanLiteral", value: emptyLogicalIdentity(operator) }
         : toExpressionNode(first);
 
     for (const term of rest) {

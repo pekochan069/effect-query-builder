@@ -13,7 +13,12 @@ import { columnName, hasDuplicateColumnNames } from "./column-names.ts";
 import type { ColumnNaming } from "./column-names.ts";
 import { inferColumnStorage } from "./column-storage.ts";
 import type { SqlTypes } from "./column-storage.ts";
+import {
+  foreignKeyTargetsMatch,
+  hasGeneratedStorage,
+} from "./ddl-invariants.ts";
 import type { QualifiedName } from "./kernel/ast.ts";
+import { isValidSqlIdentifier } from "./kernel/invariants.ts";
 
 type KeyOf<Fields> = Extract<keyof Fields, string | number>;
 
@@ -97,8 +102,7 @@ type GeneratedColumnSetting =
 
 const isGenerated = (
   options: ColumnOptions | undefined
-): options is GeneratedColumnSetting =>
-  options?.generated === true || options?.autoIncrement === true;
+): options is GeneratedColumnSetting => hasGeneratedStorage(options);
 
 const foreignKeyActions = [
   "NO ACTION",
@@ -295,7 +299,7 @@ function resolveName(name: TableName) {
 }
 
 const validateIdentifier = (identifier: string) => {
-  if (identifier.length === 0 || identifier.includes("\0")) {
+  if (!isValidSqlIdentifier(identifier)) {
     throw new TypeError("SQL identifiers must be non-empty and contain no NUL");
   }
 };
@@ -435,13 +439,7 @@ const validateForeignKeyTargetColumns = (
     );
   }
 
-  if (
-    columnCount !== references.length ||
-    references.some(
-      ({ table }) =>
-        table.name !== first.table.name || table.schema !== first.table.schema
-    )
-  ) {
+  if (!foreignKeyTargetsMatch(references, columnCount, first.table)) {
     throw new TypeError(
       "Foreign keys must reference the same number of columns in one table"
     );

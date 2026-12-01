@@ -40,6 +40,8 @@ export default defineConfig({
         "packages/effect-query-builder/src/column-names.ts",
         "packages/effect-query-builder/src/ddl-invariants.ts",
         "packages/effect-query-builder/src/kernel/invariants.ts",
+        "packages/effect-query-builder/src/select-invariants.ts",
+        "packages/effect-query-builder/src/write-invariants.ts",
       ],
       rules: { "landmines-style/no-comments": "off" },
     },

@@ -1,6 +1,15 @@
 import { Predicate } from "effect";
 
-import { isSolePrimaryKey, renderDefaultClause } from "./ddl-invariants.ts";
+import {
+  foldSqliteSchemaName,
+  isSolePrimaryKey,
+  postgresSerialType,
+  renderDefaultClause,
+  renderNullabilityClause,
+  schemaForDdl,
+  sqliteDefaultSchema,
+  supportsForeignKeyAction,
+} from "./ddl-invariants.ts";
 import type { QualifiedName } from "./kernel/ast.ts";
 import type { SqlDialect } from "./kernel/compile.ts";
 import { quoteWithDoubledDelimiter } from "./kernel/invariants.ts";
@@ -55,14 +64,11 @@ export const quoteIdentifier = (name: string, dialect: SqlDialect) => {
   return quoteWithDoubledDelimiter(name, dialect === "mysql" ? "`" : '"');
 };
 
-const sqliteDefaultSchema = "main";
-
 export const quoteQualified = (
   { name, schema }: QualifiedName,
   dialect: SqlDialect
 ) => {
-  const namespace =
-    schema ?? (dialect === "sqlite" ? sqliteDefaultSchema : undefined);
+  const namespace = schemaForDdl(schema, dialect);
 
   return namespace === undefined
     ? quoteIdentifier(name, dialect)
@@ -80,16 +86,6 @@ export const primaryKey = ({ constraints }: TableDefinition) => {
 
   return Predicate.isString(key) ? [key] : (key ?? []);
 };
-
-const serialTypes = new Map([
-  ["SMALLINT", "SMALLSERIAL"],
-  ["INT2", "SMALLSERIAL"],
-  ["INT", "SERIAL"],
-  ["INTEGER", "SERIAL"],
-  ["INT4", "SERIAL"],
-  ["BIGINT", "BIGSERIAL"],
-  ["INT8", "BIGSERIAL"],
-]);
 
 const mysqlInteger =
   /^(?:TINYINT|SMALLINT|MEDIUMINT|INT|INTEGER|BIGINT)(?:\s*\(\s*\d+\s*\))?(?:\s+UNSIGNED)?(?:\s+ZEROFILL)?$/iu;
@@ -121,7 +117,7 @@ const autoIncrementColumn = (
 
   switch (dialect) {
     case "pg": {
-      const serial = serialTypes.get(type.toUpperCase());
+      const serial = postgresSerialType(type.toUpperCase());
 
       if (serial !== undefined) {
         return `${name} ${serial} NOT NULL`;
@@ -182,8 +178,7 @@ export const renderColumn = (
     );
   }
 
-  const notNull =
-    column.nullable && !key.includes(column.key) ? "" : " NOT NULL";
+  const notNull = renderNullabilityClause(column.nullable, key, column.key);
 
   return `${quoteIdentifier(column.name, dialect)} ${type}${notNull}${dbDefault}`;
 };
@@ -204,7 +199,7 @@ const foreignKeyAction = (
 
   if (
     !isForeignKeyAction(action) ||
-    (dialect === "mysql" && action === "SET DEFAULT")
+    !supportsForeignKeyAction(dialect, action)
   ) {
     throw new DdlInputError(
       `Unsupported ON ${event} foreign key action on ${dialect}`
@@ -215,9 +210,7 @@ const foreignKeyAction = (
 };
 
 const sqliteSchema = (name: QualifiedName) =>
-  (name.schema ?? sqliteDefaultSchema).replaceAll(/[A-Z]/gu, (letter) =>
-    letter.toLowerCase()
-  );
+  foldSqliteSchemaName(name.schema ?? sqliteDefaultSchema);
 
 export const foreignKeyClause = (
   table: TableDefinition,
