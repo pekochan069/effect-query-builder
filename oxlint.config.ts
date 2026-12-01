@@ -19,29 +19,27 @@ export default defineConfig({
   options: { typeAware: true },
   overrides: [
     {
-      files: ["packages/effect-query-builder/tests/**/*.test.ts"],
+      files: ["tests/**/*.test.ts"],
       rules: {
         "landmines-structure/colocated-tests": "off",
         "landmines-structure/test-file-names": "off",
       },
     },
     {
-      files: ["packages/effect-query-builder/tests/fixtures/**/*.ts"],
+      files: ["tests/fixtures/**/*.ts"],
       rules: { "landmines-structure/test-file-names": "off" },
     },
     {
-      files: [
-        "packages/effect-query-builder/tests/fixtures/ddl-migrations/[0-9]*_*.ts",
-      ],
+      files: ["tests/fixtures/ddl-migrations/[0-9]*_*.ts"],
       rules: { "unicorn/filename-case": "off" },
     },
     {
       files: [
-        "packages/effect-query-builder/src/column-names.ts",
-        "packages/effect-query-builder/src/ddl-invariants.ts",
-        "packages/effect-query-builder/src/kernel/invariants.ts",
-        "packages/effect-query-builder/src/select-invariants.ts",
-        "packages/effect-query-builder/src/write-invariants.ts",
+        "src/column-names.ts",
+        "src/ddl-invariants.ts",
+        "src/kernel/invariants.ts",
+        "src/select-invariants.ts",
+        "src/write-invariants.ts",
       ],
       rules: { "landmines-style/no-comments": "off" },
     },

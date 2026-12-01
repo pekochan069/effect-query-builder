@@ -12,5 +12,5 @@ export default defineConfig({
   format: "esm",
   outDir: "dist",
   platform: "neutral",
-  copy: { from: "../../LICENSE" },
+  copy: { from: "./LICENSE" },
 });

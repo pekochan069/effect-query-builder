@@ -1,29 +1,78 @@
 {
   "name": "effect-query-builder",
-  "private": true,
-  "workspaces": [
-    "./packages/*"
+  "version": "0.0.1",
+  "license": "MIT",
+  "author": {
+    "name": "pekochan069",
+    "email": "pekochan069@gmail.com",
+    "url": "https://github.com/pekochan069/effect-query-builder.git"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pekochan069/effect-query-builder.git"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
   ],
   "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "default": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    },
+    "./pg": {
+      "default": "./dist/pg.js",
+      "types": "./dist/pg.d.ts"
+    },
+    "./sqlite": {
+      "default": "./dist/sqlite.js",
+      "types": "./dist/sqlite.d.ts"
+    },
+    "./mysql": {
+      "default": "./dist/mysql.js",
+      "types": "./dist/mysql.d.ts"
+    },
+    "./ddl": {
+      "default": "./dist/ddl.js",
+      "types": "./dist/ddl.d.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
+    "build": "tsdown",
     "test": "bun test",
-    "check-types": "tsrs --noEmit --fast && bun run --cwd packages/effect-query-builder build && bun run --cwd packages/effect-query-builder tsc --project tsconfig.consumer.json",
+    "check-types": "tsrs --noEmit --fast && bun run build && tsc --project tsconfig.consumer.json",
     "bench:types": "bun benchmarks/type-performance/run.ts",
     "check-proofs": "lsc check --backend=dafny",
     "check": "ultracite check",
     "fix": "ultracite fix",
-    "prepare": "lefthook install"
+    "prepack": "bun run build"
   },
   "devDependencies": {
+    "@effect/sql-mysql2": "4.1.6",
+    "@effect/sql-pg": "4.1.6",
+    "@effect/sql-sqlite-bun": "4.1.6",
     "@interfere/landmines": "^0.1.1",
     "@shadcn/lint": "^0.2.5",
-    "@types/bun": "^1.4.0",
+    "@types/bun": "^1.4.4",
+    "effect": "^4.0.7",
     "eslint-plugin-tsdoc": "^0.5.4",
     "lefthook": "^2.2.3",
     "oxfmt": "^0.79.0",
     "oxlint": "^1.94.0",
     "oxlint-tsgolint": "^7.0.2007",
+    "tsdown": "^0.23.7",
     "tsrs": "^7.1.0-beta.tsrs5",
+    "typescript": "^7.0.2",
     "ultracite": "8.3.1"
+  },
+  "peerDependencies": {
+    "effect": "^4.0.7"
   }
 }
