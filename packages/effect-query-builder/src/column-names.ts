@@ -21,16 +21,14 @@ export const hasDuplicateColumnNames = (names: readonly string[]) => {
   //@ verify
   //@ contract The result is true exactly when two distinct positions hold the same column name.
   //@ ensures \result === exists(later: int, 0 <= later && later < names.length && exists(earlier: int, 0 <= earlier && earlier < later && names[earlier] === names[later]))
-  for (let current = 0; current < names.length; current += 1) {
-    //@ invariant 0 <= current && current <= names.length
-    //@ invariant forall(later: int, 0 <= later && later < current ==> forall(earlier: int, 0 <= earlier && earlier < later ==> names[earlier] !== names[later]))
-    for (let previous = 0; previous < current; previous += 1) {
-      //@ invariant 0 <= previous && previous <= current
-      //@ invariant forall(earlier: int, 0 <= earlier && earlier < previous ==> names[earlier] !== names[current])
-      if (names[current] === names[previous]) {
-        return true;
-      }
+  const seen = new Set<string>();
+
+  for (const name of names) {
+    if (seen.has(name)) {
+      return true;
     }
+
+    seen.add(name);
   }
 
   return false;

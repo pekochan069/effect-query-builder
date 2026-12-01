@@ -8,7 +8,12 @@ export { Table } from "./table.ts";
 
 export { findByGroup, findById } from "./table-resolver.ts";
 
-export type { Column, ColumnOptions, TableOptions } from "./table.ts";
+export type {
+  Column,
+  ColumnOptions,
+  DefinedTable,
+  TableOptions,
+} from "./table.ts";
 
 export { from, jsonObject, multiset, withCte } from "./select.ts";
 

@@ -10,6 +10,7 @@ import type {
 import type { Expression as Node, WriteAssignment } from "./kernel/ast.ts";
 import { isColumn } from "./table.ts";
 import type { Column, RowSchema, TableSource } from "./table.ts";
+import { preservesWriteChecks } from "./write-invariants.ts";
 
 export class WriteInputError extends Data.TaggedError("WriteInputError")<{
   readonly message: string;
@@ -145,7 +146,12 @@ export const encodeWriteRow = (
       }
     }
 
-    if (expressions.size > 0 && schema.ast.checks !== undefined) {
+    if (
+      !preservesWriteChecks(
+        schema.ast.checks !== undefined,
+        expressions.size === 0
+      )
+    ) {
       return yield* new WriteInputError({
         message: "SQL expressions cannot be used with whole-row write checks",
       });

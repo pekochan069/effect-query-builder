@@ -6,13 +6,19 @@ import type {
   Extract as Variant,
   Struct as VariantStruct,
 } from "effect/schema/VariantSchema";
-import type { SqlConnection, Statement } from "effect/sql";
+import type { SqlConnection, SqlError, Statement } from "effect/sql";
+import type { Mutable } from "effect/Types";
 
 import { columnName, hasDuplicateColumnNames } from "./column-names.ts";
 import type { ColumnNaming } from "./column-names.ts";
 import { inferColumnStorage } from "./column-storage.ts";
 import type { SqlTypes } from "./column-storage.ts";
+import {
+  foreignKeyTargetsMatch,
+  hasGeneratedStorage,
+} from "./ddl-invariants.ts";
 import type { QualifiedName } from "./kernel/ast.ts";
+import { isValidSqlIdentifier } from "./kernel/invariants.ts";
 
 type KeyOf<Fields> = Extract<keyof Fields, string | number>;
 
@@ -40,6 +46,7 @@ type TableSchema<Name extends QualifiedName> = Name extends QualifiedName
 
 const ColumnTypeId = Symbol("effect-query-builder/Column");
 const TableTypeId = Symbol("effect-query-builder/Table");
+const definitionColumns = new WeakSet<ForeignKey["references"][number]>();
 
 export interface Column<
   Name extends QualifiedName = QualifiedName,
@@ -57,6 +64,7 @@ export interface Column<
   readonly sqlType: SqlTypes;
   readonly default?: string;
   readonly generated: boolean;
+  readonly autoIncrement?: true;
 }
 
 export const isColumn = (value: unknown): value is Column =>
@@ -65,12 +73,19 @@ export const isColumn = (value: unknown): value is Column =>
 type Columns<
   Name extends QualifiedName,
   Fields extends Schema.Struct.Fields,
+  Options,
 > = {
   readonly [Key in KeyOf<Fields> as `${Key}`]: Column<
     Name,
     `${Key}`,
     Fields[Key]
-  >;
+  > & {
+    readonly name: ColumnSetting<Options, Key> extends {
+      readonly name: infer PhysicalName extends string;
+    }
+      ? PhysicalName
+      : string;
+  };
 };
 
 export interface ColumnOptions {
@@ -78,13 +93,39 @@ export interface ColumnOptions {
   readonly sqlType?: string | Readonly<Partial<SqlTypes>>;
   readonly default?: string;
   readonly generated?: boolean;
+  readonly autoIncrement?: boolean;
 }
 
-interface ForeignKey<Key extends string> {
+type GeneratedColumnSetting =
+  | { readonly generated: true }
+  | { readonly autoIncrement: true };
+
+const isGenerated = (
+  options: ColumnOptions | undefined
+): options is GeneratedColumnSetting => hasGeneratedStorage(options);
+
+const foreignKeyActions = [
+  "NO ACTION",
+  "RESTRICT",
+  "CASCADE",
+  "SET NULL",
+  "SET DEFAULT",
+] as const;
+
+export type ForeignKeyAction = (typeof foreignKeyActions)[number];
+
+export const isForeignKeyAction = (
+  action: unknown
+): action is ForeignKeyAction =>
+  foreignKeyActions.some((supported) => action === supported);
+
+export interface ForeignKey<Key extends string = string> {
   readonly columns: NonEmpty<Key>;
   readonly references: NonEmpty<
     Pick<Column, typeof ColumnTypeId | "table" | "key" | "name">
   >;
+  readonly onDelete?: ForeignKeyAction;
+  readonly onUpdate?: ForeignKeyAction;
 }
 
 interface Index<Key extends string> {
@@ -105,10 +146,6 @@ export interface TableOptions<
 > extends TableConstraints<Key> {
   readonly columns?: Readonly<Record<string, ColumnOptions | undefined>>;
   readonly naming?: ColumnNaming;
-}
-
-interface NoColumnSettings {
-  readonly columns?: never;
 }
 
 type ColumnSetting<Options, Key extends string | number> = Options extends {
@@ -139,9 +176,10 @@ type WriteFields<
   Update extends boolean,
 > = {
   readonly [
-    Key in KeyOf<Fields> as ColumnSetting<Options, Key> extends {
-      readonly generated: true;
-    }
+    Key in KeyOf<Fields> as ColumnSetting<
+      Options,
+      Key
+    > extends GeneratedColumnSetting
       ? never
       : Key
   ]: Update extends true
@@ -261,7 +299,7 @@ function resolveName(name: TableName) {
 }
 
 const validateIdentifier = (identifier: string) => {
-  if (identifier.length === 0 || identifier.includes("\0")) {
+  if (!isValidSqlIdentifier(identifier)) {
     throw new TypeError("SQL identifiers must be non-empty and contain no NUL");
   }
 };
@@ -304,13 +342,14 @@ const fieldEntries = (fields: Schema.Struct.Fields) => {
 function makeColumns<
   Name extends QualifiedName,
   Fields extends Schema.Struct.Fields,
+  Options extends TableOptions | undefined,
 >(
   table: Name,
   fields: Fields,
   naming: ColumnNaming | undefined,
-  options: TableOptions | undefined
+  options: Options | undefined
 ): {
-  readonly byKey: Columns<Name, Fields>;
+  readonly byKey: Columns<Name, Fields, Options>;
   readonly columns: readonly Column[];
 };
 function makeColumns(
@@ -336,10 +375,10 @@ function makeColumns(
       const name = column?.name ?? columnName(key, options?.naming ?? naming);
       validateIdentifier(name);
 
-      return Object.freeze({
+      const metadata: Mutable<Column> = {
         [ColumnTypeId]: table.schema,
         default: column?.default,
-        generated: column?.generated ?? false,
+        generated: isGenerated(column),
         key,
         name,
         nullable,
@@ -354,7 +393,15 @@ function makeColumns(
               }
         ),
         table,
-      } satisfies Column);
+      };
+
+      if (column?.autoIncrement === true) {
+        metadata.autoIncrement = true;
+      }
+
+      definitionColumns.add(metadata);
+
+      return Object.freeze(metadata);
     }
   );
 
@@ -380,23 +427,57 @@ function makeColumns(
 const copyKeys = <T>([first, ...rest]: NonEmpty<T>) =>
   Object.freeze([first, ...rest] as const);
 
+const validateForeignKeyTargetColumns = (
+  columnCount: number,
+  references: readonly ForeignKey["references"][number][]
+) => {
+  const [first] = references;
+
+  if (first === undefined) {
+    throw new TypeError(
+      "Foreign keys must reference at least one target column"
+    );
+  }
+
+  if (!foreignKeyTargetsMatch(references, columnCount, first.table)) {
+    throw new TypeError(
+      "Foreign keys must reference the same number of columns in one table"
+    );
+  }
+
+  if (hasDuplicateColumnNames(references.map(({ name }) => name))) {
+    throw new TypeError(
+      "Foreign keys must reference distinct columns of the target table"
+    );
+  }
+};
+
+export const validateForeignKeyReferences = (
+  columnCount: number,
+  references: readonly ForeignKey["references"][number][]
+) => {
+  if (!references.every((reference) => definitionColumns.has(reference))) {
+    throw new TypeError(
+      "Foreign keys must reference columns from a table definition"
+    );
+  }
+
+  validateForeignKeyTargetColumns(columnCount, references);
+};
+
 const makeConstraints = <Key extends string>(
   keys: ReadonlySet<string>,
   options: TableOptions<Key> | undefined
 ) => {
   const { primaryKey, foreignKeys, unique, indexes } = options ?? {};
 
-  const constraints: {
-    -readonly [
-      Property in keyof TableConstraints<Key>
-    ]: TableConstraints<Key>[Property];
-  } = {};
+  const constraints: Mutable<TableConstraints<Key>> = {};
 
   const validate = (columns: NonEmpty<Key>) => {
     if (
       columns.length === 0 ||
       columns.some((key) => !keys.has(key)) ||
-      new Set(columns).size !== columns.length
+      hasDuplicateColumnNames(columns)
     ) {
       throw new TypeError(
         "SQL constraints must refer to distinct fields of the table"
@@ -414,32 +495,30 @@ const makeConstraints = <Key extends string>(
 
   if (foreignKeys !== undefined) {
     constraints.foreignKeys = Object.freeze(
-      foreignKeys.map(({ columns, references }) => {
-        const [first] = references;
+      foreignKeys.map(({ columns, references, onDelete, onUpdate }) => {
+        validateForeignKeyTargetColumns(columns.length, references);
 
         if (
-          columns.length !== references.length ||
-          references.some(
-            ({ table }) =>
-              table.name !== first.table.name ||
-              table.schema !== first.table.schema
-          )
+          (onDelete !== undefined && !isForeignKeyAction(onDelete)) ||
+          (onUpdate !== undefined && !isForeignKeyAction(onUpdate))
         ) {
-          throw new TypeError(
-            "Foreign keys must reference the same number of columns in one table"
-          );
+          throw new TypeError("Unsupported foreign key action");
         }
 
-        if (hasDuplicateColumnNames(references.map(({ name }) => name))) {
-          throw new TypeError(
-            "Foreign keys must reference distinct columns of the target table"
-          );
-        }
-
-        return Object.freeze({
+        const foreignKey: Mutable<ForeignKey<Key>> = {
           columns: validate(columns),
           references: copyKeys(references),
-        });
+        };
+
+        if (onDelete !== undefined) {
+          foreignKey.onDelete = onDelete;
+        }
+
+        if (onUpdate !== undefined) {
+          foreignKey.onUpdate = onUpdate;
+        }
+
+        return Object.freeze(foreignKey);
       })
     );
   }
@@ -480,12 +559,58 @@ const remapRow = (
   return Object.fromEntries(result);
 };
 
+export interface DefinedTable<
+  Name extends QualifiedName,
+  Fields extends Schema.Struct.Fields,
+  Select extends RowSchema,
+  Insert extends RowSchema,
+  Update extends RowSchema,
+  Options,
+> extends Omit<TableSource, "alias"> {
+  readonly c: Columns<Name, Fields, Options>;
+  readonly constraints: TableConstraints<ColumnKey<Fields>>;
+  readonly identifier: Name;
+  readonly name: Name["name"];
+  readonly select: Select;
+  readonly insert: Insert;
+  readonly update: Update;
+  readonly decodeRow: (
+    row: Parameters<ReturnType<typeof Schema.decodeUnknownEffect<Select>>>[0]
+  ) => Effect.Effect<
+    Select["Type"],
+    Schema.SchemaError,
+    Select["DecodingServices"]
+  >;
+  readonly encodeInsert: (
+    row: Insert["Type"]
+  ) => Effect.Effect<
+    ReturnType<typeof remapRow>,
+    Schema.SchemaError,
+    Insert["EncodingServices"]
+  >;
+  readonly encodeUpdate: (
+    row: Update["Type"]
+  ) => Effect.Effect<
+    ReturnType<typeof remapRow>,
+    Schema.SchemaError,
+    Update["EncodingServices"]
+  >;
+  readonly selectRows: (
+    statement: Statement.Statement<unknown>
+  ) => Effect.Effect<
+    Select["Type"][],
+    SqlError.SqlError | Schema.SchemaError,
+    Select["DecodingServices"]
+  >;
+}
+
 const makeTable = <
   Name extends QualifiedName,
   Fields extends Schema.Struct.Fields,
   Select extends RowSchema,
   Insert extends RowSchema,
   Update extends RowSchema,
+  Options extends TableOptions<ColumnKey<Fields>> | undefined,
 >(
   name: Name,
   fields: Fields,
@@ -493,10 +618,16 @@ const makeTable = <
   insert: Insert,
   update: Update,
   naming: ColumnNaming | undefined,
-  options: TableOptions<ColumnKey<Fields>> | undefined
+  options: Options | undefined
 ) => {
   const tableName: Name["name"] = name.name;
-  const { byKey, columns } = makeColumns(name, fields, naming, options);
+
+  const { byKey, columns } = makeColumns<Name, Fields, Options>(
+    name,
+    fields,
+    naming,
+    options
+  );
 
   const physicalKeys = new Map(
     columns.map((column) => [column.key, column.name])
@@ -524,23 +655,26 @@ const makeTable = <
       );
   };
 
-  return Object.freeze({
-    [TableTypeId]: true as const,
-    c: byKey,
-    constraints,
-    decodeRow,
-    encodeInsert: encode(insert),
-    encodeUpdate: encode(update),
-    identifier: name,
-    name: tableName,
-    select,
-    selectRows: (statement: Statement.Statement<unknown>) =>
-      flatMap(statement.withoutTransform, (rows) =>
-        forEach(rows, (row) => decodeRow(row))
-      ),
-    insert,
-    update,
-  });
+  const table: DefinedTable<Name, Fields, Select, Insert, Update, Options> =
+    Object.freeze({
+      [TableTypeId]: true as const,
+      c: byKey,
+      constraints,
+      decodeRow,
+      encodeInsert: encode(insert),
+      encodeUpdate: encode(update),
+      identifier: name,
+      name: tableName,
+      select,
+      selectRows: (statement: Statement.Statement<unknown>) =>
+        flatMap(statement.withoutTransform, (rows) =>
+          forEach(rows, (row) => decodeRow(row))
+        ),
+      insert,
+      update,
+    });
+
+  return table;
 };
 
 function writeFields<
@@ -563,7 +697,7 @@ function writeFields(
   for (const [key, schema] of fieldEntries(fields)) {
     const setting = settings.get(key);
 
-    if (setting?.generated !== true) {
+    if (!isGenerated(setting)) {
       entries.push([
         key,
         update || setting?.default !== undefined
@@ -588,7 +722,7 @@ function plainInsert(
   options: TableOptions | undefined
 ) {
   const hasWriteMetadata = Object.values(options?.columns ?? {}).some(
-    (column) => column?.generated === true || column?.default !== undefined
+    (column) => isGenerated(column) || column?.default !== undefined
   );
 
   if (!hasWriteMetadata) {
@@ -660,8 +794,48 @@ const optionalFields: <Fields extends Schema.Struct.Fields>(
 ) => { readonly [Key in keyof Fields]: Schema.optionalKey<Fields[Key]> } =
   Struct.map(Schema.optionalKey);
 
-const tableFactory = (naming?: ColumnNaming) => ({
-  fromSchema<
+type SchemaTable<
+  Name extends TableName,
+  Fields extends Schema.Struct.Fields,
+  Options,
+> = DefinedTable<
+  ResolvedName<Name>,
+  Fields,
+  Schema.Struct<Fields>,
+  Schema.Struct<WriteFields<Fields, Options, false>>,
+  Schema.Struct<WriteFields<Fields, Options, true>>,
+  Options
+>;
+
+type ModelTable<
+  Name extends TableName,
+  M extends ModelInput,
+  Options,
+> = DefinedTable<
+  ResolvedName<Name>,
+  ModelTableFields<M>,
+  ModelSelect<M>,
+  ModelVariant<"insert", M>,
+  Schema.Struct<{
+    readonly [
+      Key in keyof ModelVariant<"update", M>["fields"]
+    ]: Schema.optionalKey<ModelVariant<"update", M>["fields"][Key]>;
+  }>,
+  Options
+>;
+
+const tableFactory = (naming?: ColumnNaming) => {
+  function fromSchema<
+    const Name extends TableName,
+    Fields extends Schema.Struct.Fields,
+    const Options extends TableOptions<NoInfer<ColumnKey<Fields>>> | undefined,
+  >(
+    name: Name,
+    schema: Schema.Struct<Fields>,
+    options: Options & ColumnOptionsCheck<Fields, NoInfer<Options>>
+  ): SchemaTable<Name, Fields, Options>;
+
+  function fromSchema<
     const Name extends TableName,
     Fields extends Schema.Struct.Fields,
     const Options extends TableOptions<NoInfer<ColumnKey<Fields>>> | undefined =
@@ -670,17 +844,30 @@ const tableFactory = (naming?: ColumnNaming) => ({
   >(
     name: Name,
     schema: Schema.Struct<Fields>,
-    ...[options]:
+    ...options:
       | (undefined extends Options ? [] : never)
       | [options: Options & ColumnOptionsCheck<Fields, NoInfer<Options>>]
-  ) {
+  ): SchemaTable<Name, Fields, Options>;
+
+  function fromSchema<
+    Name extends TableName,
+    Fields extends Schema.Struct.Fields,
+    Options extends TableOptions<ColumnKey<Fields>> | undefined,
+  >(name: Name, schema: Schema.Struct<Fields>, options?: Options) {
     const insert = plainInsert<Fields, Options>(schema, options);
 
     const update = schema.mapFields((fields) =>
       writeFields<Fields, Options, true>(fields, options, true)
     );
 
-    return makeTable(
+    return makeTable<
+      ResolvedName<Name>,
+      Fields,
+      typeof schema,
+      typeof insert,
+      typeof update,
+      Options
+    >(
       resolveName(name),
       schema.fields,
       schema,
@@ -689,33 +876,55 @@ const tableFactory = (naming?: ColumnNaming) => ({
       naming,
       options
     );
-  },
-  fromModel<
+  }
+
+  function fromModel<
     const Name extends TableName,
     M extends ModelInput,
-    const Options extends TableOptions<
-      NoInfer<ColumnKey<ModelTableFields<M>>>
-    > = NoColumnSettings,
+    const Options extends
+      | TableOptions<NoInfer<ColumnKey<ModelTableFields<M>>>>
+      | undefined =
+      | TableOptions<NoInfer<ColumnKey<ModelTableFields<M>>>>
+      | undefined,
   >(
     name: Name,
     model: M,
-    options?: Options &
-      TableOptions<NoInfer<ColumnKey<ModelTableFields<M>>>> &
-      ColumnOptionsCheck<ModelTableFields<M>, Options>
-  ) {
+    options: Options & ColumnOptionsCheck<ModelTableFields<M>, NoInfer<Options>>
+  ): ModelTable<Name, M, Options>;
+
+  function fromModel<const Name extends TableName, M extends ModelInput>(
+    name: Name,
+    model: M
+  ): ModelTable<Name, M, undefined>;
+
+  function fromModel<
+    Name extends TableName,
+    M extends ModelInput,
+    Options extends TableOptions<ColumnKey<ModelTableFields<M>>> | undefined,
+  >(name: Name, model: M, options?: Options) {
     const { select, insert, update } = modelVariants(model);
     const fields = modelFields(select, insert, update);
+    const optionalUpdate = update.mapFields(optionalFields);
 
-    return makeTable(
+    return makeTable<
+      ResolvedName<Name>,
+      typeof fields,
+      typeof select,
+      typeof insert,
+      typeof optionalUpdate,
+      Options
+    >(
       resolveName(name),
       fields,
       select,
       insert,
-      update.mapFields(optionalFields),
+      optionalUpdate,
       naming,
       options
     );
-  },
-});
+  }
+
+  return { fromSchema, fromModel };
+};
 
 export const Table = { ...tableFactory(), withNaming: tableFactory };

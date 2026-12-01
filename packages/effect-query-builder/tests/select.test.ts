@@ -513,6 +513,28 @@ test("selects and decodes Table.fromModel rows", () => {
   });
 });
 
+test("rejects SELECT source names that differ only in case", () => {
+  const person = alias(people, "person");
+  const conflict = alias(posts, "PERSON");
+
+  expect(() => from(person).crossJoin(conflict)).toThrow(
+    "Duplicate SELECT source name: PERSON"
+  );
+  expect(() => from(conflict).crossJoin(person)).toThrow(
+    "Duplicate SELECT source name: person"
+  );
+});
+
+test("rejects a correlated reference shadowed by a differently cased source", () => {
+  const person = alias(people, "person");
+  const conflict = alias(posts, "PERSON");
+  const child = from(conflict).select({ id: conflict.c.id });
+
+  expect(() => multiset(child, eq(conflict.c.id, person.c.id))).toThrow(
+    "Column person.id is shadowed by a nested SELECT source"
+  );
+});
+
 test("rejects references outside the runtime query scope", () => {
   const query = from(people);
 

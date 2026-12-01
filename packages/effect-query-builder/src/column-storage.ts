@@ -1,5 +1,6 @@
 import { Predicate, Schema, SchemaAST } from "effect";
 
+import { isUniformStorage } from "./ddl-invariants.ts";
 import type { CompileTarget } from "./kernel/compile.ts";
 
 export type SqlTypes = Readonly<
@@ -120,7 +121,7 @@ export const inferColumnStorage = (ast: SchemaAST.AST) => {
       ({ _tag }) => _tag === "Null" || _tag === "Unknown" || _tag === "Any"
     ),
     sqlType:
-      first !== undefined && rest.every((type) => type === first)
+      first !== undefined && isUniformStorage(rest, first)
         ? storage[first]
         : unknownStorage,
   };

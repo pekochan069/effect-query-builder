@@ -4,24 +4,17 @@
 method hasDuplicateColumnNames(names: seq<string>) returns (res: bool)
   ensures (res == exists later: int :: (((0 <= later) && (later < |names|)) && exists earlier: int :: (((0 <= earlier) && (earlier < later)) && (names[earlier] == names[later]))))
 {
-  var current := 0;
-  while (current < |names|)
-    invariant (0 <= current)
-    invariant (current <= |names|)
-    invariant forall later: int :: ((0 <= later) ==> (later < current) ==> forall earlier: int :: ((0 <= earlier) ==> (earlier < later) ==> (names[earlier] != names[later])))
+  var seen: set<string> := {};
+  var i_name_idx := 0;
+  while i_name_idx < |names|
+    invariant (i_name_idx <= |names|)
   {
-    var previous := 0;
-    while (previous < current)
-      invariant (0 <= previous)
-      invariant (previous <= current)
-      invariant forall earlier: int :: ((0 <= earlier) ==> (earlier < previous) ==> (names[earlier] != names[current]))
-    {
-      if (names[current] == names[previous]) {
-        return true;
-      }
-      previous := (previous + 1);
+    var name := names[i_name_idx];
+    if (name in seen) {
+      return true;
     }
-    current := (current + 1);
+    seen := (seen + {name});
+    i_name_idx := i_name_idx + 1;
   }
   return false;
 }

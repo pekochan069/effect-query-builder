@@ -44,6 +44,12 @@ import type { SqlDialect } from "./kernel/compile.ts";
 import { UnsupportedDialectClauseError } from "./kernel/errors.ts";
 import { compileSelect, toSelectFragment } from "./select-compiler.ts";
 import {
+  containsSourceName,
+  isCompoundSelect,
+  outerJoinNullability,
+  sameScopedColumn,
+} from "./select-invariants.ts";
+import {
   alignSetProjection,
   nestedRowSchema,
   planProjection,
@@ -657,11 +663,7 @@ const resolve = <T>(scoped: Scoped<T>, scope: Scope) =>
   Predicate.isFunction(scoped) ? scoped(scope) : scoped;
 
 const addSource = (scope: Scope, source: Source) => {
-  if (
-    Object.keys(scope).some(
-      (name) => name.toLowerCase() === source.name.toLowerCase()
-    )
-  ) {
+  if (containsSourceName(Object.keys(scope), source.name)) {
     throw new TypeError(
       `Duplicate SELECT source name: ${source.name}. Use an alias for each occurrence.`
     );
@@ -678,7 +680,7 @@ const checkInput = (
   const references = isColumn(input) ? [input] : columns;
 
   for (const column of references) {
-    const { name, schema } = column.table;
+    const { name } = column.table;
     const source = Object.hasOwn(scope, name) ? scope[name] : undefined;
 
     const match =
@@ -686,7 +688,7 @@ const checkInput = (
         ? source.c[column.key]
         : undefined;
 
-    if (match?.name !== column.name || match.table.schema !== schema) {
+    if (match === undefined || !sameScopedColumn(match, column)) {
       throw new TypeError(
         `Column ${name}.${column.name} is outside the SELECT scope`
       );
@@ -791,7 +793,7 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
   }
 
   #requireSimpleSelect() {
-    if (this.#state.sets.length > 0) {
+    if (isCompoundSelect(this.#state.sets.length)) {
       throw new TypeError(
         "Wrap the compound SELECT with .as() and from() to add clauses"
       );
@@ -923,10 +925,9 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
 
     const on = toExpressionNode(input);
 
-    const leftNulls =
-      kind === "right" || kind === "full" ? Object.keys(this.#state.scope) : [];
-
-    const rightNulls = kind === "left" || kind === "full" ? [source.name] : [];
+    const nullability = outerJoinNullability(kind);
+    const leftNulls = nullability.left ? Object.keys(this.#state.scope) : [];
+    const rightNulls = nullability.right ? [source.name] : [];
 
     return this.#copy({
       joins: [...joins, { kind, on, source }],
@@ -1105,13 +1106,12 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
         groupBy.length > 0
       );
 
-      this.#planCache =
-        sets.length > 0
-          ? withNumericSetTransport(
-              plan,
-              sets.map(({ operand }) => operand.plan)
-            )
-          : plan;
+      this.#planCache = isCompoundSelect(sets.length)
+        ? withNumericSetTransport(
+            plan,
+            sets.map(({ operand }) => operand.plan)
+          )
+        : plan;
     }
 
     return this.#planCache;
@@ -1178,7 +1178,7 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
   #firstAst() {
     const query = this.#ast();
 
-    if (query.sets.length === 0) {
+    if (!isCompoundSelect(query.sets.length)) {
       return { ...query, limit: firstRowLimit(query.limit) };
     }
 
@@ -1396,7 +1396,7 @@ const nested = (
   const { ast, plan, scope } = query[QueryTypeId]();
   const references: Column[] = [];
 
-  if (correlation !== undefined && (ast.sets?.length ?? 0) > 0) {
+  if (correlation !== undefined && isCompoundSelect(ast.sets?.length ?? 0)) {
     throw new TypeError(
       "Wrap a compound SELECT with .as() and from() before correlating it"
     );
@@ -1408,11 +1408,7 @@ const nested = (
 
       if (Object.hasOwn(scope, name)) {
         checkInput(column, scope);
-      } else if (
-        Object.keys(scope).some(
-          (key) => key.toLowerCase() === name.toLowerCase()
-        )
-      ) {
+      } else if (containsSourceName(Object.keys(scope), name)) {
         throw new TypeError(
           `Column ${name}.${column.name} is shadowed by a nested SELECT source`
         );
