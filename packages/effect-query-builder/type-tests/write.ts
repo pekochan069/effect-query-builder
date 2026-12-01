@@ -175,6 +175,10 @@ export type MariaInsert = Verify<
   >
 >;
 
+export type MariaReturningUsesMysqlDialect = Verify<
+  Types.Equals<Parameters<typeof mariaInserted.compile>[0], "mysql">
+>;
+
 export type MariaDelete = Verify<
   Types.Equals<
     Effect.Success<typeof mariaDeleted>,

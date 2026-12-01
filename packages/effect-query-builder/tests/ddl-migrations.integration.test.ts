@@ -1,15 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-import { SQL } from "bun";
 import { Effect, FileSystem, Path, PlatformError } from "effect";
 import { Migrator, SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql";
 import { fromFileSystem } from "effect/sql/MigratorFileSystem";
 
 import { alterTable, dropIndex, dropTable } from "../src/ddl.ts";
-import { makeBunSqlClient } from "./fixtures/bun-sql-client.ts";
 import {
   entries,
   extendedEntries,
@@ -18,6 +16,13 @@ import {
   slugConstraint,
   slugIndex,
 } from "./fixtures/ddl-migrations/tables.ts";
+import {
+  mariadbLayer,
+  mysql8Layer,
+  postgresLayer,
+  sqliteLayer,
+  testDatabase,
+} from "./fixtures/sql-layers.ts";
 
 const migrationFiles = fileURLToPath(
   new URL("fixtures/ddl-migrations/", import.meta.url)
@@ -39,159 +44,135 @@ const fileSystem = FileSystem.layerNoop({
 });
 
 const dialects = [
-  ["sqlite", ":memory:"],
-  ["pg", process.env.EQB_TEST_POSTGRES_URL],
-  ["mysql", process.env.EQB_TEST_MYSQL_URL],
+  ["sqlite", sqliteLayer],
+  ["pg", postgresLayer],
+  ["mysql", mysql8Layer],
+  ["mariadb", mariadbLayer],
 ] as const;
 
 const migrate = Migrator.make({});
 
-for (const [dialect, url] of dialects) {
-  test.skipIf(url === undefined)(
+const fromFiles = migrate({
+  loader: fromFileSystem(migrationFiles),
+  table: migrationHistory.name,
+}).pipe(Effect.provide([fileSystem, Path.layer]));
+
+const runRecord = (migrations: Parameters<typeof Migrator.fromRecord>[0]) =>
+  migrate({
+    loader: Migrator.fromRecord(migrations),
+    table: migrationHistory.name,
+  });
+
+const expectSqlError = (operation: Effect.Effect<unknown, SqlError.SqlError>) =>
+  Effect.map(Effect.result(operation), (result) => {
+    expect(result._tag).toBe("Failure");
+  });
+
+const cleanup = Effect.gen(function* dropMigrationFixtures() {
+  yield* dropTable(entries, { ifExists: true });
+  yield* dropTable(parents, { ifExists: true });
+  yield* dropTable(migrationHistory, { ifExists: true });
+});
+
+for (const [dialect, layer] of dialects) {
+  testDatabase(
     `${dialect} applies typed DDL through file and record migrations`,
-    async () => {
-      const pool = new SQL(url ?? ":memory:");
+    layer,
+    Effect.gen(function* migrations() {
+      const sql = yield* SqlClient.SqlClient;
 
-      try {
-        using connection =
-          dialect === "sqlite" ? undefined : await pool.reserve();
+      const parentTable = sql(parents.name);
+      const entryTable = sql(entries.name);
 
-        const sql = makeBunSqlClient(connection ?? pool, dialect);
-        const run = Effect.runPromiseWith(SqlClient.SqlClient.context(sql));
+      if (dialect === "sqlite") {
+        yield* sql`PRAGMA foreign_keys = ON`;
+      }
 
-        const fromFiles = migrate({
-          loader: fromFileSystem(migrationFiles),
-          table: migrationHistory.name,
-        }).pipe(Effect.provide([fileSystem, Path.layer]));
+      expect(yield* fromFiles).toEqual([[1, "create"]]);
+      expect(yield* fromFiles).toEqual([]);
 
-        const runRecord = async (
-          migrations: Parameters<typeof Migrator.fromRecord>[0]
-        ) =>
-          await run(
-            migrate({
-              loader: Migrator.fromRecord(migrations),
-              table: migrationHistory.name,
-            })
-          );
+      yield* sql`INSERT INTO ${parentTable} (id) VALUES (7)`;
 
-        const expectSqlError = async (
-          operation: Effect.Effect<unknown, SqlError.SqlError>
-        ) => {
-          const result = await run(Effect.result(operation));
-
-          expect(result._tag).toBe("Failure");
-        };
-
-        const parentTable = sql(parents.name);
-        const entryTable = sql(entries.name);
-
-        try {
-          if (dialect === "sqlite") {
-            await run(sql`PRAGMA foreign_keys = ON`);
-          }
-
-          expect(await run(fromFiles)).toEqual([[1, "create"]]);
-          expect(await run(fromFiles)).toEqual([]);
-
-          await run(sql`INSERT INTO ${parentTable} (id) VALUES (7)`);
-
-          const insert = sql`INSERT INTO ${entryTable} (parent_id, slug, entry_title)
+      const insert = sql`INSERT INTO ${entryTable} (parent_id, slug, entry_title)
             VALUES (7, 'entry', 'First entry')`;
 
-          await run(insert);
-          await expectSqlError(insert);
+      yield* insert;
+      yield* expectSqlError(insert);
 
-          const first = await run(
-            sql`SELECT id, parent_id, entry_title, obsolete, published FROM ${entryTable}`
-          );
+      const first =
+        yield* sql`SELECT id, parent_id, entry_title, obsolete, published FROM ${entryTable}`;
 
-          expect(first).toEqual([
-            {
-              id: 1,
-              parent_id: 7,
-              entry_title: "First entry",
-              obsolete: null,
-              published: dialect === "pg" ? true : 1,
-            },
-          ]);
+      expect(first).toEqual([
+        {
+          id: 1,
+          parent_id: 7,
+          entry_title: "First entry",
+          obsolete: null,
+          published: dialect === "pg" ? true : 1,
+        },
+      ]);
 
-          await run(sql`UPDATE ${parentTable} SET id = 8 WHERE id = 7`);
+      yield* sql`UPDATE ${parentTable} SET id = 8 WHERE id = 7`;
 
-          expect(await run(sql`SELECT parent_id FROM ${entryTable}`)).toEqual([
-            { parent_id: 8 },
-          ]);
+      expect(yield* sql`SELECT parent_id FROM ${entryTable}`).toEqual([
+        { parent_id: 8 },
+      ]);
 
-          await run(sql`DELETE FROM ${parentTable} WHERE id = 8`);
+      yield* sql`DELETE FROM ${parentTable} WHERE id = 8`;
 
-          expect(await run(sql`SELECT parent_id FROM ${entryTable}`)).toEqual([
-            { parent_id: null },
-          ]);
+      expect(yield* sql`SELECT parent_id FROM ${entryTable}`).toEqual([
+        { parent_id: null },
+      ]);
 
-          const alterEntries = alterTable(entries);
+      const alterEntries = alterTable(entries);
 
-          const entryChanges = {
-            "0002_edit": Effect.gen(function* editEntries() {
-              yield* alterTable(extendedEntries).addColumn(
-                extendedEntries.c.state
-              );
-              yield* alterEntries.renameColumn(entries.c.title, "headline");
-              yield* alterEntries.dropColumn(entries.c.obsolete);
-              yield* dropIndex(entries, slugIndex);
-
-              if (dialect !== "sqlite") {
-                yield* alterEntries.addConstraint(slugConstraint);
-              }
-            }),
-          };
-
-          expect(await runRecord(entryChanges)).toEqual([[2, "edit"]]);
-          expect(await runRecord(entryChanges)).toEqual([]);
-
-          expect(
-            await run(sql`SELECT headline, state FROM ${entryTable}`)
-          ).toEqual([{ headline: "First entry", state: "draft" }]);
-
-          await expectSqlError(sql`SELECT obsolete FROM ${entryTable}`);
-
-          const duplicateSlug = sql`INSERT INTO ${entryTable} (slug, headline)
-            VALUES ('entry', 'Second entry')`;
+      const entryChanges = {
+        "0002_edit": Effect.gen(function* editEntries() {
+          yield* alterTable(extendedEntries).addColumn(extendedEntries.c.state);
+          yield* alterEntries.renameColumn(entries.c.title, "headline");
+          yield* alterEntries.dropColumn(entries.c.obsolete);
+          yield* dropIndex(entries, slugIndex);
 
           if (dialect !== "sqlite") {
-            await expectSqlError(duplicateSlug);
-
-            expect(
-              await runRecord({
-                "0003_drop_unique": alterEntries.dropConstraint(slugConstraint),
-              })
-            ).toEqual([[3, "drop_unique"]]);
+            yield* alterEntries.addConstraint(slugConstraint);
           }
+        }),
+      };
 
-          await run(duplicateSlug);
+      expect(yield* runRecord(entryChanges)).toEqual([[2, "edit"]]);
+      expect(yield* runRecord(entryChanges)).toEqual([]);
 
-          expect(
-            await run(sql`SELECT headline FROM ${entryTable} ORDER BY id`)
-          ).toEqual([
-            { headline: "First entry" },
-            { headline: "Second entry" },
-          ]);
+      expect(yield* sql`SELECT headline, state FROM ${entryTable}`).toEqual([
+        { headline: "First entry", state: "draft" },
+      ]);
 
-          expect(
-            await runRecord({
-              "0004_remove": Effect.andThen(
-                dropTable(entries),
-                dropTable(parents)
-              ),
-            })
-          ).toEqual([[4, "remove"]]);
-          await expectSqlError(sql`SELECT id FROM ${entryTable}`);
-        } finally {
-          await run(dropTable(entries, { ifExists: true }));
-          await run(dropTable(parents, { ifExists: true }));
-          await run(dropTable(migrationHistory, { ifExists: true }));
-        }
-      } finally {
-        await pool.close();
+      yield* expectSqlError(sql`SELECT obsolete FROM ${entryTable}`);
+
+      const duplicateSlug = sql`INSERT INTO ${entryTable} (slug, headline)
+            VALUES ('entry', 'Second entry')`;
+
+      if (dialect !== "sqlite") {
+        yield* expectSqlError(duplicateSlug);
+
+        expect(
+          yield* runRecord({
+            "0003_drop_unique": alterEntries.dropConstraint(slugConstraint),
+          })
+        ).toEqual([[3, "drop_unique"]]);
       }
-    }
+
+      yield* duplicateSlug;
+
+      expect(
+        yield* sql`SELECT headline FROM ${entryTable} ORDER BY id`
+      ).toEqual([{ headline: "First entry" }, { headline: "Second entry" }]);
+
+      expect(
+        yield* runRecord({
+          "0004_remove": Effect.andThen(dropTable(entries), dropTable(parents)),
+        })
+      ).toEqual([[4, "remove"]]);
+      yield* expectSqlError(sql`SELECT id FROM ${entryTable}`);
+    }).pipe(Effect.onExit(() => cleanup))
   );
 }
