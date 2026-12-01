@@ -151,12 +151,27 @@ SQLite DDL uses `main` when the table definition omits its schema. Pass an expli
 
 ```bash
 bun install
+bun run test
 bun run check-types
+bun run bench:types
 bun run check
-bun test
 ```
 
-The nested relation and DDL migration integration tests always run on SQLite. Set `EQB_TEST_POSTGRES_URL` and `EQB_TEST_MYSQL_URL` to dedicated test databases to run the same cases on PostgreSQL and MySQL with `bun test`.
+`bun run test` includes the in-memory SQLite integration suite and the MySQL and MariaDB compiled SQL snapshots. The live suites use the Effect SQL drivers. When running locally, set the URLs for any dedicated test databases you have available. CI starts all three services with Docker.
+
+| Test database | Environment variable | CI image |
+| --- | --- | --- |
+| PostgreSQL | `EQB_TEST_POSTGRES_URL` (`postgres://`) | `postgres:17-alpine` |
+| MySQL | `EQB_TEST_MYSQL_URL` (`mysql://`) | `mysql:8.4.13` |
+| MariaDB | `EQB_TEST_MARIADB_URL` (`mysql://`) | `mariadb:11.4` |
+
+For a local MySQL 8 test container with its default authentication, use `?allowPublicKeyRetrieval=true` on the loopback URL.
+
+`bun run check-types` checks the source and verifies type regressions against the built package declarations.
+
+`bun run bench:types` compiles a separate 100-table workload with joins, CTEs, and three levels of `multiset`. It reports wall time for `tsrs --noEmit --fast` and for `tsc` when installed. Compare timings on the same machine and toolchain. CI fails on compiler errors, including `TS2589`, and records timing in the job log.
+
+The initial baseline used five runs with Bun 1.4.4 on Linux x64 and an AMD Ryzen 5 7600. `tsrs` 7.1.0-beta.tsrs5 had a median wall time of 110 ms (105 to 129 ms). `tsc` 7.0.2 had a median of 307 ms (252 to 352 ms).
 
 ## Verify the SQL compiler
 
@@ -164,10 +179,10 @@ Install Node.js and [Dafny 4.11.0](https://github.com/dafny-lang/dafny/releases/
 
 ```bash
 npm install --global lemmascript@0.6.14
-lsc check --backend=dafny
+bun run check-proofs
 ```
 
-Dafny checks the annotated functions in the TypeScript files listed in `LemmaScript-files.txt`.
+The script runs `lsc check --backend=dafny`. Dafny checks the annotated functions in the TypeScript files listed in `LemmaScript-files.txt`.
 
 - SQL rendering preserves quoted content, doubles delimiters, and emits one placeholder and parameter per bind token in order. It rejects empty identifiers and identifiers that contain NUL. The proofs cover string literal forms and the results of empty `AND`, `OR`, `IN`, and `NOT IN`.
 - Clause checks cover first-row and offset-only limits, dialect support for `FULL OUTER JOIN` and `RETURNING`, and PostgreSQL restrictions on `FOR UPDATE` with `DISTINCT`, `GROUP BY`, or `HAVING`.

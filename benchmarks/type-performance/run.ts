@@ -64,7 +64,7 @@ try {
     Bun.write(
       path.join(project, "tsconfig.json"),
       JSON.stringify({
-        extends: fileURLToPath(new URL("tsconfig.json", import.meta.url)),
+        extends: fileURLToPath(new URL("../../tsconfig.json", import.meta.url)),
         files: ["workload.ts"],
         include: [],
       })

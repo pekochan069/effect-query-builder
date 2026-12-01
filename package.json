@@ -6,7 +6,10 @@
   ],
   "type": "module",
   "scripts": {
-    "check-types": "tsrs --noEmit --fast",
+    "test": "bun test",
+    "check-types": "tsrs --noEmit --fast && bun run --cwd packages/effect-query-builder build && bun run --cwd packages/effect-query-builder tsc --project tsconfig.consumer.json",
+    "bench:types": "bun benchmarks/type-performance/run.ts",
+    "check-proofs": "lsc check --backend=dafny",
     "check": "ultracite check",
     "fix": "ultracite fix",
     "prepare": "lefthook install"
