@@ -650,8 +650,8 @@ test("SQLite foreign keys match explicit ASCII schema casing to the default sche
 
   database.run("PRAGMA foreign_keys = ON");
   database.run(sqliteSql(Ddl.createTable(parent)));
-  database.run(sqliteSql(Ddl.createTable(child)));
 
+  expect(() => database.run(sqliteSql(Ddl.createTable(child)))).not.toThrow();
   expect(() => database.run("INSERT INTO child VALUES (1)")).toThrow(
     /FOREIGN KEY constraint failed/u
   );
