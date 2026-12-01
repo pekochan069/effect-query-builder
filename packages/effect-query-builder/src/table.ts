@@ -477,7 +477,7 @@ const makeConstraints = <Key extends string>(
     if (
       columns.length === 0 ||
       columns.some((key) => !keys.has(key)) ||
-      new Set(columns).size !== columns.length
+      hasDuplicateColumnNames(columns)
     ) {
       throw new TypeError(
         "SQL constraints must refer to distinct fields of the table"

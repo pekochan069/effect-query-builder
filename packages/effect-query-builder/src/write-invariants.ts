@@ -34,23 +34,6 @@ export const hasNamedScalarProjection = (
   keyCount === selectionCount &&
   !columns.some((column) => column.slot.path.length > 1);
 
-export const hasDistinctWriteColumns = (columns: readonly string[]) => {
-  //@ verify
-  //@ contract A write column sequence has distinct names exactly when no two positions hold the same name.
-  //@ ensures \result === forall(right: int, 0 <= right && right < columns.length ==> forall(left: int, 0 <= left && left < right ==> columns[left] !== columns[right]))
-  const seen = new Set<string>();
-
-  for (const column of columns) {
-    if (seen.has(column)) {
-      return false;
-    }
-
-    seen.add(column);
-  }
-
-  return true;
-};
-
 //@ verify
 //@ contract A whole-row write check requires all values to go through the row encoder.
 //@ ensures \result === (hasWholeRowCheck ==> willEncodeWholeRow)

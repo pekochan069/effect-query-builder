@@ -6,6 +6,7 @@ import { identity } from "effect/Function";
 import { SqlClient } from "effect/sql";
 import type { SqlError, Statement } from "effect/sql";
 
+import { hasDuplicateColumnNames } from "./column-names.ts";
 import { inferColumnStorage } from "./column-storage.ts";
 import { getClientDialect, unsupportedDialect } from "./dialect.ts";
 import type { CheckDialect } from "./dialect.ts";
@@ -46,7 +47,6 @@ import { isColumn } from "./table.ts";
 import type { Column, RowSchema, TableSource } from "./table.ts";
 import {
   acceptsInsertNullability,
-  hasDistinctWriteColumns,
   hasNamedScalarProjection,
   matchesInsertAliases,
   matchesWriteDialect,
@@ -636,7 +636,7 @@ const conflictColumns = (
 
     if (
       !Arr.isReadonlyArrayNonEmpty(columns) ||
-      !hasDistinctWriteColumns(columns)
+      hasDuplicateColumnNames(columns)
     ) {
       return yield* new WriteInputError({
         message: "A conflict target needs distinct columns",
@@ -886,7 +886,7 @@ class Write extends Effectable.Class<
           : name.toLowerCase()
       );
 
-      if (!hasDistinctWriteColumns(names)) {
+      if (hasDuplicateColumnNames(names)) {
         return Effect.fail(
           new WriteInputError({
             message: `Write target column names must be distinct in ${dialect}`,

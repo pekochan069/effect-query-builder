@@ -111,29 +111,6 @@ lemma acceptsInsertNullability_ensures(sourceNullable: bool, targetNullable: boo
 {
 }
 
-method hasDistinctWriteColumns(columns: seq<string>) returns (res: bool)
-  ensures (res == forall right: int :: ((0 <= right) ==> (right < |columns|) ==> forall left: int :: ((0 <= left) ==> (left < right) ==> (columns[left] != columns[right]))))
-{
-  var seen: set<string> := {};
-  var i_column_idx := 0;
-  while i_column_idx < |columns|
-    invariant (i_column_idx <= |columns|)
-    invariant 0 <= i_column_idx
-    invariant forall right :: 0 <= right < i_column_idx ==>
-      forall left :: 0 <= left < right ==> columns[left] != columns[right]
-    invariant forall name :: name in seen <==>
-      exists position :: 0 <= position < i_column_idx && columns[position] == name
-  {
-    var column := columns[i_column_idx];
-    if (column in seen) {
-      return false;
-    }
-    seen := (seen + {column});
-    i_column_idx := i_column_idx + 1;
-  }
-  return true;
-}
-
 ghost function BulkInsertColumns(tableColumns: seq<string>, writtenColumns: set<string>): (result: seq<string>)
   decreases |tableColumns|
   ensures |result| <= |tableColumns|
