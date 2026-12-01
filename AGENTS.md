@@ -1,0 +1,2 @@
+- Verify code using lemmascript
+- Do not write any comments in codebase except for lemmascript and tsdoc
