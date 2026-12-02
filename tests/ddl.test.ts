@@ -6,12 +6,12 @@ import { Reactivity } from "effect/reactivity";
 import { SqlClient, SqlError, Statement } from "effect/sql";
 
 import * as Ddl from "../src/ddl.ts";
-import { alias, from, Table } from "../src/index.ts";
+import { alias, defineSqlType, from, Table } from "../src/index.ts";
 import type { SqlDialect } from "../src/kernel/compile.ts";
 
 const compiler = Statement.makeCompilerSqlite();
 
-const sqliteSql = (statement: Ddl.DdlStatement) =>
+const sqliteSql = (statement: Ddl.DdlStatement<"sqlite">) =>
   compiler.compile(statement.toFragment("sqlite"), true)[0];
 
 const makeRejectingClient = (dialect: Statement.Dialect = "sqlite") =>
@@ -38,7 +38,7 @@ const makeRejectingClient = (dialect: Statement.Dialect = "sqlite") =>
   );
 
 const expectDdlError = (
-  statement: Ddl.DdlStatement,
+  statement: Ddl.DdlStatement<never>,
   client: SqlClient.SqlClient,
   operation: string,
   message: string
@@ -52,6 +52,207 @@ const expectDdlError = (
     success: { _tag: "SqlError", reason: { message, operation } },
   });
 };
+
+test("rejects a missing native dialect before acquiring a SQL connection", () => {
+  const address = defineSqlType({ pg: { name: "inet" } });
+
+  const hosts = Table.fromSchema(
+    "hosts",
+    Schema.Struct({ address: Schema.String }),
+    { columns: { address: { nativeType: address } } }
+  );
+
+  expectDdlError(
+    Ddl.createTable(hosts),
+    makeRejectingClient(),
+    "CREATE TABLE",
+    "No SQL type for hosts.address on sqlite; declare its nativeType or set its sqlType"
+  );
+});
+
+test("uses an explicit SQL type for a fallback dialect", () => {
+  const address = defineSqlType({ pg: { name: "inet" } });
+
+  const hosts = Table.fromSchema(
+    "hosts",
+    Schema.Struct({ address: Schema.String }),
+    {
+      columns: {
+        address: { nativeType: address, sqlType: { sqlite: "BLOB" } },
+      },
+    }
+  );
+
+  expect(sqliteSql(Ddl.createTable(hosts))).toBe(
+    'CREATE TABLE "main"."hosts" ("address" BLOB NOT NULL)'
+  );
+});
+
+test("captures inherited SQL type declarations, accessors, and hooks", () => {
+  class Descriptor {
+    readonly name = "enum";
+    readonly #value = "pending";
+
+    get ddl() {
+      return `ENUM('${this.#value}','done')`;
+    }
+
+    bind(value: string) {
+      return `${this.#value}:${value}`;
+    }
+
+    read(column: Statement.Fragment) {
+      return Statement.fragment([
+        Statement.literal(this.#value),
+        ...column.segments,
+      ]);
+    }
+    get mysql() {
+      return this;
+    }
+  }
+
+  const nativeType = defineSqlType<{ readonly mysql: Descriptor }>(
+    new Descriptor()
+  );
+
+  const column = Statement.fragment([Statement.literal("done")]);
+
+  expect(nativeType.mysql?.ddl).toBe("ENUM('pending','done')");
+  expect(nativeType.mysql?.bind?.("done")).toBe("pending:done");
+  expect(nativeType.mysql?.read?.(column)).toEqual(
+    Statement.fragment([Statement.literal("pending"), ...column.segments])
+  );
+});
+
+test("renders native SQL modifiers, qualified names, arrays, and custom DDL", () => {
+  const pg = Table.fromSchema(
+    "measurements",
+    Schema.Struct({
+      amount: Schema.Number,
+      pair: Schema.Unknown,
+      domain: Schema.String,
+      colors: Schema.Array(Schema.String),
+    }),
+    {
+      columns: {
+        amount: {
+          nativeType: defineSqlType({
+            pg: { name: "numeric", modifiers: [12, 2] },
+          }),
+        },
+        colors: {
+          nativeType: defineSqlType({
+            pg: { name: ['App"Types', "Color"], array: true },
+          }),
+        },
+        domain: {
+          nativeType: defineSqlType({ pg: { name: ["App.Types", "Label"] } }),
+        },
+        pair: {
+          nativeType: defineSqlType({
+            pg: { name: ["App Types", "Point Pair"] },
+          }),
+        },
+      },
+    }
+  );
+
+  const mysql = Table.fromSchema(
+    "tasks",
+    Schema.Struct({ id: Schema.Int, state: Schema.String }),
+    {
+      columns: {
+        id: {
+          nativeType: defineSqlType({
+            mysql: { name: "bigint unsigned", ddl: "BIGINT UNSIGNED" },
+          }),
+        },
+        state: {
+          nativeType: defineSqlType({
+            mysql: { name: "enum", ddl: "ENUM('pending','done')" },
+          }),
+        },
+      },
+    }
+  );
+
+  expect(compiler.compile(Ddl.createTable(pg).toFragment("pg"), true)).toEqual([
+    'CREATE TABLE "measurements" ("amount" numeric(12,2) NOT NULL, "pair" "App Types"."Point Pair", "domain" "App.Types"."Label" NOT NULL, "colors" "App""Types"."Color"[] NOT NULL)',
+    [],
+  ]);
+  expect(
+    compiler.compile(Ddl.createTable(mysql).toFragment("mysql"), true)
+  ).toEqual([
+    "CREATE TABLE `tasks` (`id` BIGINT UNSIGNED NOT NULL, `state` ENUM('pending','done') NOT NULL)",
+    [],
+  ]);
+  expect(
+    compiler.compile(
+      Ddl.alterTable(pg).addColumn(pg.c.colors).toFragment("pg"),
+      true
+    )
+  ).toEqual([
+    'ALTER TABLE "measurements" ADD COLUMN "colors" "App""Types"."Color"[] NOT NULL',
+    [],
+  ]);
+});
+
+test("SQLite STRICT preserves the text stored in a native ANY column", () => {
+  using database = new Database(":memory:");
+  const schema = Schema.Struct({ value: Schema.String });
+
+  const options = {
+    columns: {
+      value: { nativeType: defineSqlType({ sqlite: { name: "ANY" } }) },
+    },
+  };
+
+  const ordinary = Table.fromSchema("ordinary_values", schema, options);
+  const strict = Table.fromSchema("strict_values", schema, options);
+
+  database.run(sqliteSql(Ddl.createTable(ordinary)));
+  database.run(
+    sqliteSql(Ddl.createTable(strict, { ifNotExists: true, strict: true }))
+  );
+  database.run("INSERT INTO ordinary_values VALUES (?)", ["000123"]);
+  database.run("INSERT INTO strict_values VALUES (?)", ["000123"]);
+
+  expect(database.query("SELECT value FROM ordinary_values").get()).toEqual({
+    value: 123,
+  });
+  expect(database.query("SELECT value FROM strict_values").get()).toEqual({
+    value: "000123",
+  });
+});
+
+test("leaves strict column type validation to SQLite", () => {
+  using database = new Database(":memory:");
+
+  const table = Table.fromSchema(
+    "invalid",
+    Schema.Struct({ value: Schema.String }),
+    { columns: { value: { sqlType: { sqlite: "VARCHAR(20)" } } } }
+  );
+
+  const sql = sqliteSql(Ddl.createTable(table, { strict: true }));
+
+  expect(() => database.run(sql)).toThrow(/unknown datatype/iu);
+});
+
+test("rejects STRICT on other SQL clients before acquiring a connection", () => {
+  const table = Table.fromSchema("values", Schema.Struct({ id: Schema.Int }));
+  const statement = Ddl.createTable(table, { strict: true });
+
+  for (const dialect of ["pg", "mysql"] as const) {
+    expectDdlError(
+      statement,
+      makeRejectingClient(dialect),
+      "CREATE TABLE",
+      "CREATE TABLE STRICT is only supported by SQLite"
+    );
+  }
+});
 
 test("SQLite DROP TABLE leaves a same-named table in an attached schema", () => {
   using database = new Database(":memory:");

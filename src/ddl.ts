@@ -20,13 +20,12 @@ import type { ForeignKeyTarget, TableDefinition } from "./ddl-compile.ts";
 import { supportsAlterTableConstraints } from "./ddl-invariants.ts";
 import { getClientDialect, unsupportedDialect } from "./dialect.ts";
 import type { SqlDialect } from "./kernel/compile.ts";
+import type { Column } from "./table.ts";
 
-export interface DdlStatement extends Effect.Effect<
-  void,
-  SqlError.SqlError,
-  SqlClient.SqlClient
-> {
-  readonly toFragment: (dialect: SqlDialect) => Statement.Fragment;
+export interface DdlStatement<
+  D extends SqlDialect = SqlDialect,
+> extends Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient> {
+  readonly toFragment: (dialect: D) => Statement.Fragment;
 }
 
 class Ddl extends Effectable.Class<
@@ -77,17 +76,42 @@ class Ddl extends Effectable.Class<
   }
 }
 
-const ddlStatement: (
+const ddlStatement: <D extends SqlDialect = SqlDialect>(
   operation: string,
   render: (dialect: SqlDialect) => string
-) => DdlStatement = (operation, render) => new Ddl(operation, render);
+) => DdlStatement<D> = (operation, render) => new Ddl(operation, render);
 
-export const createTable = (
-  table: TableDefinition,
-  { ifNotExists = false }: { readonly ifNotExists?: boolean } = {}
+type TableColumn<T extends TableDefinition> = T["c"][keyof T["c"]];
+
+type CreateTableColumn<T extends TableDefinition> = T extends TableDefinition
+  ? TableColumn<T>
+  : never;
+
+type MissingColumnDialect<C> = C extends Column
+  ? {
+      [D in SqlDialect]: C["sqlType"][D] extends undefined ? D : never;
+    }[SqlDialect]
+  : never;
+
+type ColumnDialects<C> = Exclude<SqlDialect, MissingColumnDialect<C>>;
+
+export const createTable = <
+  const T extends TableDefinition,
+  const Strict extends boolean = false,
+>(
+  table: T,
+  {
+    ifNotExists = false,
+    strict,
+  }: { readonly ifNotExists?: boolean; readonly strict?: Strict } = {}
 ) =>
-  ddlStatement("CREATE TABLE", (dialect) =>
-    renderCreateTable(table, ifNotExists, dialect)
+  ddlStatement<
+    Extract<
+      ColumnDialects<CreateTableColumn<T>>,
+      Strict extends true ? "sqlite" : SqlDialect
+    >
+  >("CREATE TABLE", (dialect) =>
+    renderCreateTable(table, { ifNotExists, strict: strict === true }, dialect)
   );
 
 export const dropTable = (
@@ -99,8 +123,6 @@ export const dropTable = (
 
     return `DROP TABLE${ifExists ? " IF EXISTS" : ""} ${quoteQualified(table.identifier, dialect)}`;
   });
-
-type TableColumn<T extends TableDefinition> = T["c"][keyof T["c"]];
 
 interface IndexDefinition<C> {
   readonly name: string;
@@ -163,7 +185,9 @@ type AddConstraint<C> = NamedConstraint & {
   );
 
 interface AlterTable<T extends TableDefinition> {
-  readonly addColumn: (column: TableColumn<T>) => DdlStatement;
+  readonly addColumn: <const C extends TableColumn<T>>(
+    column: C
+  ) => DdlStatement<ColumnDialects<C>>;
   readonly dropColumn: (column: TableColumn<T>) => DdlStatement;
   readonly renameColumn: (
     column: TableColumn<T>,
@@ -194,16 +218,18 @@ const requireAlterConstraints = (dialect: SqlDialect, kind: ConstraintKind) => {
 };
 
 export const alterTable = <const T extends TableDefinition>(table: T) => {
-  const statement = (render: (dialect: SqlDialect) => string) =>
-    ddlStatement("ALTER TABLE", (dialect) => {
+  const statement = <D extends SqlDialect = SqlDialect>(
+    render: (dialect: SqlDialect) => string
+  ) =>
+    ddlStatement<D>("ALTER TABLE", (dialect) => {
       requireTable(table);
 
       return `ALTER TABLE ${quoteQualified(table.identifier, dialect)} ${render(dialect)}`;
     });
 
   return {
-    addColumn: (column) =>
-      statement((dialect) => {
+    addColumn: <const C extends TableColumn<T>>(column: C) =>
+      statement<ColumnDialects<C>>((dialect) => {
         requireColumn(table, column);
 
         if (!supportsAlterTableConstraints(dialect) && column.autoIncrement) {

@@ -1,6 +1,12 @@
-import { alias, from, Table } from "@pekochan069/effect-query-builder";
+import {
+  alias,
+  defineSqlType,
+  from,
+  Table,
+} from "@pekochan069/effect-query-builder";
 import * as Ddl from "@pekochan069/effect-query-builder/ddl";
 import { Effect, Schema } from "effect";
+import type { Types } from "effect";
 import { flatMap } from "effect/Effect";
 import * as Model from "effect/schema/Model";
 import { SqlClient } from "effect/sql";
@@ -112,3 +118,124 @@ const modelAccount = Table.fromModel("accounts", Account, {
 });
 
 export const modelPhysicalName: "account_id" = modelAccount.c.id.name;
+
+type Check<T extends true> = T;
+
+type FragmentDialect<T extends Ddl.DdlStatement<never>> = Parameters<
+  T["toFragment"]
+>[0];
+
+const inet = defineSqlType({ pg: { name: "inet" } });
+
+const mysqlInet = defineSqlType({
+  mysql: { name: "varchar", modifiers: [43] },
+});
+
+const nativeTable = Table.fromSchema(
+  "hosts",
+  Schema.Struct({
+    address: Schema.String,
+    subnet: Schema.String,
+    name: Schema.String,
+  }),
+  {
+    columns: {
+      address: { nativeType: inet, sqlType: { sqlite: "TEXT" } },
+      subnet: { nativeType: inet },
+    },
+  }
+);
+
+const nativeCreate = Ddl.createTable(nativeTable);
+
+const nativeAlter = Ddl.alterTable(nativeTable).addColumn(
+  nativeTable.c.address
+);
+
+const legacyAlter = Ddl.alterTable(nativeTable).addColumn(nativeTable.c.name);
+const strictCreate = Ddl.createTable(after, { strict: true });
+declare const condition: boolean;
+const conditionalStrictCreate = Ddl.createTable(after, { strict: condition });
+
+export type CreateUsesEveryColumnsDialects = Check<
+  Types.Equals<FragmentDialect<typeof nativeCreate>, "pg">
+>;
+
+export type AddColumnUsesItsNativeAndFallbackDialects = Check<
+  Types.Equals<FragmentDialect<typeof nativeAlter>, "pg" | "sqlite">
+>;
+
+export type AddLegacyColumnSupportsAllDialects = Check<
+  Types.Equals<FragmentDialect<typeof legacyAlter>, "pg" | "sqlite" | "mysql">
+>;
+
+export type StrictUsesOnlySQLite = Check<
+  Types.Equals<FragmentDialect<typeof strictCreate>, "sqlite">
+>;
+
+export type RuntimeStrictAllowsClientSelection = Check<
+  Types.Equals<
+    FragmentDialect<typeof conditionalStrictCreate>,
+    "pg" | "sqlite" | "mysql"
+  >
+>;
+
+const declaredConditionally = Table.fromSchema(
+  "hosts",
+  Schema.Struct({ address: Schema.String }),
+  {
+    columns: {
+      address: {
+        nativeType: condition ? inet : mysqlInet,
+        sqlType: { sqlite: "TEXT" },
+      },
+    },
+  }
+);
+
+const conditionalCreate = Ddl.createTable(declaredConditionally);
+
+export type ConditionalNativeTypeUsesItsSharedFallback = Check<
+  Types.Equals<FragmentDialect<typeof conditionalCreate>, "sqlite">
+>;
+
+const anotherNativeTable = Table.fromSchema(
+  "other_hosts",
+  Schema.Struct({ host: Schema.String }),
+  { columns: { host: { nativeType: inet } } }
+);
+
+const eitherNativeCreate = Ddl.createTable(
+  condition ? nativeTable : anotherNativeTable
+);
+
+export type CreateUsesDialectsCommonToBothPossibleTables = Check<
+  Types.Equals<FragmentDialect<typeof eitherNativeCreate>, "pg">
+>;
+
+declare const dynamicFallback: string | undefined;
+
+export const tableWithDynamicFallback = Table.fromSchema(
+  "hosts",
+  Schema.Struct({ address: Schema.String }),
+  { columns: { address: { nativeType: inet, sqlType: dynamicFallback } } }
+);
+
+const hostSchema = Schema.Struct({ address: Schema.String });
+
+const overlappingOptions = {
+  columns: { address: { nativeType: inet, sqlType: { pg: "TEXT" } } },
+};
+
+export type RejectsOverlappingOptions = Check<
+  Types.Equals<
+    Parameters<
+      typeof Table.fromSchema<
+        "hosts",
+        typeof hostSchema.fields,
+        typeof overlappingOptions
+      >
+    >[2],
+    never
+  >
+>;

@@ -150,3 +150,29 @@ export const isUniformStorage = (
 
   return true;
 };
+
+//@ verify
+//@ contract Native columns require an explicit type for each dialect. Legacy columns may use schema inference.
+//@ ensures native !== undefined ==> \result === native
+//@ ensures native === undefined && override !== undefined ==> \result === override
+//@ ensures native === undefined && override === undefined && usesNative ==> \result === undefined
+//@ ensures native === undefined && override === undefined && !usesNative ==> \result === inferred
+export const resolveSqlType = (
+  inferred: string | undefined,
+  override: string | undefined,
+  native: string | undefined,
+  usesNative: boolean
+) => native ?? override ?? (usesNative ? undefined : inferred);
+
+export const renderStrictClause = (strict: boolean, dialect: string) => {
+  //@ verify
+  //@ contract A strict table requires SQLite and adds the STRICT option. A nonstrict table adds no option.
+  //@ ensures !strict ==> \result === ""
+  //@ ensures strict && dialect === "sqlite" ==> \result === " STRICT"
+  //@ ensures strict && dialect !== "sqlite" ==> \result === undefined
+  if (!strict) {
+    return "";
+  }
+
+  return dialect === "sqlite" ? " STRICT" : undefined;
+};

@@ -178,6 +178,45 @@ lemma hasGeneratedStorage_ensures(options: Option<GeneratedStorageOptions>)
 {
 }
 
+function resolveSqlType(inferred: Option<string>, override: Option<string>, native: Option<string>, usesNative: bool): Option<string>
+{
+  match (match native { case Some(i_oc3_val) => Option.Some(i_oc3_val) case None => override }) {
+    case Some(i_oc4_val) =>
+      Option.Some(i_oc4_val)
+    case None =>
+      if usesNative then
+        Option.None
+      else
+        inferred
+  }
+}
+
+lemma resolveSqlType_ensures(inferred: Option<string>, override: Option<string>, native: Option<string>, usesNative: bool)
+  ensures (match native { case Some(i_native_val) => (match resolveSqlType(inferred, override, native, usesNative) { case Some(i_value) => (i_value == i_native_val) case None => false }) case None => true })
+  ensures (match override { case Some(i_override_val) => ((match native { case Some(i_) => false case None => true }) ==> (match resolveSqlType(inferred, override, native, usesNative) { case Some(i_value) => (i_value == i_override_val) case None => false })) case None => true })
+  ensures ((match native { case Some(i_) => false case None => true }) ==> (match override { case Some(i_) => false case None => true }) ==> usesNative ==> (match resolveSqlType(inferred, override, native, usesNative) { case Some(i_) => false case None => true }))
+  ensures ((match native { case Some(i_) => false case None => true }) ==> (match override { case Some(i_) => false case None => true }) ==> !(usesNative) ==> (resolveSqlType(inferred, override, native, usesNative) == inferred))
+{
+}
+
+function renderStrictClause(strict: bool, dialect: string): Option<string>
+{
+  if !(strict) then
+    Some("")
+  else
+    if (dialect == "sqlite") then
+      Option.Some(" STRICT")
+    else
+      Option.None
+}
+
+lemma renderStrictClause_ensures(strict: bool, dialect: string)
+  ensures (!(strict) ==> (match renderStrictClause(strict, dialect) { case Some(i_value) => (i_value == "") case None => false }))
+  ensures (strict ==> (dialect == "sqlite") ==> (match renderStrictClause(strict, dialect) { case Some(i_value) => (i_value == " STRICT") case None => false }))
+  ensures (strict ==> (dialect != "sqlite") ==> (match renderStrictClause(strict, dialect) { case Some(i_) => false case None => true }))
+{
+}
+
 const sqliteDefaultSchema: string := "main"
 
 method foldSqliteSchemaName(name: string) returns (res: string)

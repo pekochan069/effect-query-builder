@@ -16,9 +16,17 @@ import type { SqlTypes } from "./column-storage.ts";
 import {
   foreignKeyTargetsMatch,
   hasGeneratedStorage,
+  resolveSqlType,
 } from "./ddl-invariants.ts";
 import type { QualifiedName } from "./kernel/ast.ts";
+import type { SqlDialect } from "./kernel/compile.ts";
 import { isValidSqlIdentifier } from "./kernel/invariants.ts";
+import { defineSqlType, renderSqlType } from "./sql-type.ts";
+import type {
+  FrozenSqlType,
+  SqlTypeDeclaration,
+  SqlTypeDescriptor,
+} from "./sql-type.ts";
 
 type KeyOf<Fields> = Extract<keyof Fields, string | number>;
 
@@ -62,6 +70,7 @@ export interface Column<
   readonly schema: Field;
   readonly nullable: IsNullable;
   readonly sqlType: SqlTypes;
+  readonly nativeType?: SqlTypeDeclaration;
   readonly default?: string;
   readonly generated: boolean;
   readonly autoIncrement?: true;
@@ -85,16 +94,57 @@ type Columns<
     }
       ? PhysicalName
       : string;
-  };
+  } & NativeColumnMetadata<ColumnSetting<Options, Key>>;
 };
 
 export interface ColumnOptions {
   readonly name?: string;
   readonly sqlType?: string | Readonly<Partial<SqlTypes>>;
+  readonly nativeType?: SqlTypeDeclaration;
   readonly default?: string;
   readonly generated?: boolean;
   readonly autoIncrement?: boolean;
 }
+
+type SqlTypeDialects<Entries, Value> = {
+  [D in keyof Entries & SqlDialect]-?: Extract<Entries[D], Value> extends never
+    ? never
+    : D;
+}[keyof Entries & SqlDialect];
+
+type MissingFallbackDialects<Override> = Override extends string
+  ? never
+  : Exclude<SqlDialect, SqlTypeDialects<Override, string>>;
+
+type ConflictingSqlTypeDialects<Setting> = {
+  [D in SqlDialect]: [Setting] extends [
+    {
+      readonly nativeType: Readonly<Record<D, SqlTypeDescriptor>>;
+      readonly sqlType: string | Readonly<Record<D, string>>;
+    },
+  ]
+    ? D
+    : never;
+}[SqlDialect];
+
+type NativeColumnMetadata<Setting> = Setting extends {
+  readonly nativeType: infer Declaration extends SqlTypeDeclaration;
+}
+  ? {
+      readonly nativeType: FrozenSqlType<Declaration>;
+      readonly sqlType: {
+        readonly [
+          D in Exclude<
+            SqlDialect,
+            SqlTypeDialects<Declaration, SqlTypeDescriptor>
+          > &
+            MissingFallbackDialects<
+              Setting extends ColumnOptions ? Setting["sqlType"] : undefined
+            >
+        ]: undefined;
+      };
+    }
+  : unknown;
 
 type GeneratedColumnSetting =
   | { readonly generated: true }
@@ -165,7 +215,13 @@ type ColumnOptionsCheck<Fields, Options> = Options extends {
 }
   ? string extends keyof Settings
     ? unknown
-    : Exclude<keyof Settings, KeyOf<Fields> | ColumnKey<Fields>> extends never
+    :
+          | Exclude<keyof Settings, KeyOf<Fields> | ColumnKey<Fields>>
+          | {
+              [Key in keyof Settings]-?: ConflictingSqlTypeDialects<
+                Settings[Key]
+              >;
+            }[keyof Settings] extends never
       ? unknown
       : never
   : unknown;
@@ -339,6 +395,40 @@ const fieldEntries = (fields: Schema.Struct.Fields) => {
   return Object.entries(fields);
 };
 
+const columnSqlTypes = (
+  inferred: SqlTypes,
+  override: ColumnOptions["sqlType"],
+  native: ColumnOptions["nativeType"],
+  qualifiedKey: string
+) => {
+  const resolve = (dialect: SqlDialect) => {
+    const descriptor = native?.[dialect];
+
+    const fallback = Predicate.isString(override)
+      ? override
+      : override?.[dialect];
+
+    if (descriptor !== undefined && fallback !== undefined) {
+      throw new TypeError(
+        `Conflicting SQL types for ${qualifiedKey}; put its ${dialect} DDL in nativeType`
+      );
+    }
+
+    return resolveSqlType(
+      inferred[dialect],
+      fallback,
+      descriptor === undefined ? undefined : renderSqlType(descriptor, dialect),
+      native !== undefined
+    );
+  };
+
+  return Object.freeze({
+    pg: resolve("pg"),
+    sqlite: resolve("sqlite"),
+    mysql: resolve("mysql"),
+  });
+};
+
 function makeColumns<
   Name extends QualifiedName,
   Fields extends Schema.Struct.Fields,
@@ -371,9 +461,12 @@ function makeColumns(
       const column = settings.get(key);
       settings.delete(key);
       const { nullable, sqlType } = inferColumnStorage(schema.ast);
-      const override = column?.sqlType;
       const name = column?.name ?? columnName(key, options?.naming ?? naming);
       validateIdentifier(name);
+      const declaration = column?.nativeType;
+
+      const nativeType =
+        declaration === undefined ? undefined : defineSqlType(declaration);
 
       const metadata: Mutable<Column> = {
         [ColumnTypeId]: table.schema,
@@ -383,17 +476,18 @@ function makeColumns(
         name,
         nullable,
         schema,
-        sqlType: Object.freeze(
-          Predicate.isString(override)
-            ? { pg: override, sqlite: override, mysql: override }
-            : {
-                pg: override?.pg ?? sqlType.pg,
-                sqlite: override?.sqlite ?? sqlType.sqlite,
-                mysql: override?.mysql ?? sqlType.mysql,
-              }
+        sqlType: columnSqlTypes(
+          sqlType,
+          column?.sqlType,
+          nativeType,
+          `${table.name}.${key}`
         ),
         table,
       };
+
+      if (nativeType !== undefined) {
+        metadata.nativeType = nativeType;
+      }
 
       if (column?.autoIncrement === true) {
         metadata.autoIncrement = true;
