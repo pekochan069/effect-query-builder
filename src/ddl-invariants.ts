@@ -176,3 +176,18 @@ export const renderStrictClause = (strict: boolean, dialect: string) => {
 
   return dialect === "sqlite" ? " STRICT" : undefined;
 };
+
+//@ verify
+//@ contract Raw SQL type expressions have non-whitespace text and contain no NUL.
+//@ ensures \result === (text.trim() !== "" && !text.includes("\0"))
+export const isValidSqlTypeExpression = (text: string) =>
+  text.trim().length > 0 && !text.includes("\0");
+
+//@ type real
+type SqlTypeModifier = number;
+
+//@ verify
+//@ contract A valid modifier is a nonnegative integer in the JavaScript safe range.
+//@ ensures \result === (value >= 0 && value <= 9007199254740991 && Math.trunc(value) === value)
+export const isValidSqlTypeModifier = (value: SqlTypeModifier) =>
+  Number.isSafeInteger(value) && value >= 0;

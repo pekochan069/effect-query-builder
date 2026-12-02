@@ -1,6 +1,10 @@
 import { Predicate } from "effect";
 import type { Statement } from "effect/sql";
 
+import {
+  isValidSqlTypeExpression,
+  isValidSqlTypeModifier,
+} from "./ddl-invariants.ts";
 import type { SqlDialect } from "./kernel/compile.ts";
 import {
   isValidSqlIdentifier,
@@ -93,10 +97,6 @@ export const renderSqlType = (
   { name, modifiers, array, ddl }: SqlTypeDescriptor,
   dialect: SqlDialect
 ) => {
-  if (ddl !== undefined) {
-    return ddl;
-  }
-
   const delimiter = dialect === "mysql" ? "`" : '"';
 
   const type = Predicate.isString(name)
@@ -113,7 +113,29 @@ export const renderSqlType = (
         })
         .join(".");
 
-  const suffix = modifiers === undefined ? "" : `(${modifiers.join(",")})`;
+  if (!isValidSqlTypeExpression(type)) {
+    throw new TypeError("SQL type names must be nonblank and contain no NUL");
+  }
+
+  if (
+    modifiers !== undefined &&
+    modifiers.some((modifier) => !isValidSqlTypeModifier(modifier))
+  ) {
+    throw new TypeError("SQL type modifiers must be nonnegative safe integers");
+  }
+
+  if (ddl !== undefined) {
+    if (!isValidSqlTypeExpression(ddl)) {
+      throw new TypeError("SQL type DDL must be nonblank and contain no NUL");
+    }
+
+    return ddl;
+  }
+
+  const suffix =
+    modifiers === undefined || modifiers.length === 0
+      ? ""
+      : `(${modifiers.join(",")})`;
 
   return `${type}${suffix}${array === true ? "[]" : ""}`;
 };

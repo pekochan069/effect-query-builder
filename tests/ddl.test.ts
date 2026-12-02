@@ -70,6 +70,23 @@ test("rejects a missing native dialect before acquiring a SQL connection", () =>
   );
 });
 
+test("ALTER TABLE rejects a missing native dialect before acquiring a SQL connection", () => {
+  const address = defineSqlType({ pg: { name: "inet" } });
+
+  const hosts = Table.fromSchema(
+    "hosts",
+    Schema.Struct({ address: Schema.String }),
+    { columns: { address: { nativeType: address } } }
+  );
+
+  expectDdlError(
+    Ddl.alterTable(hosts).addColumn(hosts.c.address),
+    makeRejectingClient(),
+    "ALTER TABLE",
+    "No SQL type for hosts.address on sqlite; declare its nativeType or set its sqlType"
+  );
+});
+
 test("uses an explicit SQL type for a fallback dialect", () => {
   const address = defineSqlType({ pg: { name: "inet" } });
 
@@ -196,6 +213,49 @@ test("renders native SQL modifiers, qualified names, arrays, and custom DDL", ()
     'ALTER TABLE "measurements" ADD COLUMN "colors" "App""Types"."Color"[] NOT NULL',
     [],
   ]);
+});
+
+test("quotes each MySQL native SQL type identifier with backticks", () => {
+  const tags = Table.fromSchema(
+    "tags",
+    Schema.Struct({ value: Schema.String }),
+    {
+      columns: {
+        value: {
+          nativeType: defineSqlType({
+            mysql: { name: ["app`types", "tag`set"] },
+          }),
+        },
+      },
+    }
+  );
+
+  expect(
+    compiler.compile(Ddl.createTable(tags).toFragment("mysql"), true)
+  ).toEqual([
+    "CREATE TABLE `tags` (`value` `app``types`.`tag``set` NOT NULL)",
+    [],
+  ]);
+});
+
+test("omits empty native SQL modifier lists", () => {
+  using database = new Database(":memory:");
+
+  const nativeType = defineSqlType({
+    sqlite: { name: "INTEGER", modifiers: [] },
+  });
+
+  const values = Table.fromSchema(
+    "numbers",
+    Schema.Struct({ value: Schema.Int }),
+    {
+      columns: { value: { nativeType } },
+    }
+  );
+
+  const sql = sqliteSql(Ddl.createTable(values));
+  expect(sql).toBe('CREATE TABLE "main"."numbers" ("value" INTEGER NOT NULL)');
+  database.run(sql);
 });
 
 test("SQLite STRICT preserves the text stored in a native ANY column", () => {

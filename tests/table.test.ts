@@ -115,6 +115,10 @@ test("derives SQL type and nullability from the encoded schema", () => {
 const bindAmount = (value: string) => value;
 const readAmount = (column: Statement.Fragment) => column;
 
+test("preserves explicitly undefined SQL type descriptors", () => {
+  expect(defineSqlType({ pg: undefined })).toStrictEqual({ pg: undefined });
+});
+
 test("captures mutable SQL type names and modifiers when defining a native type", () => {
   const name: [string, string] = ["app", "amount"];
   const modifiers = [12, 2];
@@ -125,6 +129,67 @@ test("captures mutable SQL type names and modifiers when defining a native type"
 
   expect(native.pg.name).toEqual(["app", "amount"]);
   expect(native.pg.modifiers).toEqual([12, 2]);
+});
+
+test.each([
+  ["negative", -1],
+  ["fractional", 1.5],
+  ["NaN", Number.NaN],
+  ["infinite", Number.POSITIVE_INFINITY],
+  ["unsafe integer", Number.MAX_SAFE_INTEGER + 1],
+])("rejects a %s native SQL type modifier", (_, modifier) => {
+  const nativeType = defineSqlType({
+    pg: { name: "numeric", modifiers: [12, modifier] },
+  });
+
+  expect(() =>
+    Table.fromSchema("values", Schema.Struct({ value: Schema.Number }), {
+      columns: { value: { nativeType } },
+    })
+  ).toThrow(TypeError);
+});
+
+test.each([
+  ["an empty name", { name: "", modifiers: [12, 2] }],
+  ["a whitespace-only name", { name: " \t\n", array: true }],
+  ["a NUL-containing name", { name: "text\0" }],
+  ["a NUL-containing name and custom DDL", { name: "text\0", ddl: "TEXT" }],
+  ["empty custom DDL", { name: "text", ddl: "" }],
+  ["whitespace-only custom DDL", { name: "text", ddl: " \t\n" }],
+  ["NUL-containing custom DDL", { name: "text", ddl: "TEXT\0" }],
+] as const)("rejects a native SQL type with %s", (_, descriptor) => {
+  const nativeType = defineSqlType({ pg: descriptor });
+
+  expect(() =>
+    Table.fromSchema("values", Schema.Struct({ value: Schema.String }), {
+      columns: { value: { nativeType } },
+    })
+  ).toThrow(TypeError);
+});
+
+test("rejects an empty native SQL type identifier path", () => {
+  const name: [string, ...string[]] = ["text"];
+  name.pop();
+  const nativeType = defineSqlType({ pg: { name, array: true } });
+
+  expect(() =>
+    Table.fromSchema("values", Schema.Struct({ value: Schema.String }), {
+      columns: { value: { nativeType } },
+    })
+  ).toThrow(TypeError);
+});
+
+test.each([
+  ["empty", ["app", ""]],
+  ["NUL-containing", ["app\0", "type"]],
+] as const)("rejects %s native SQL type identifiers", (_, name) => {
+  const nativeType = defineSqlType({ pg: { name } });
+
+  expect(() =>
+    Table.fromSchema("values", Schema.Struct({ value: Schema.String }), {
+      columns: { value: { nativeType } },
+    })
+  ).toThrow(TypeError);
 });
 
 test("keeps native type metadata and SQL stable after column options change", () => {
