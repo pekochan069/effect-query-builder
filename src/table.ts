@@ -186,10 +186,12 @@ type DeclaredNativeMetadata<Setting> = Setting extends {
     }
   : unknown;
 
-export type MissingColumnDialect<C> = Extract<
-  OptionValue<C, typeof MissingSqlTypeDialects>,
-  SqlDialect
->;
+export type MissingColumnDialect<C> = C extends Column
+  ? | Extract<C[typeof MissingSqlTypeDialects], SqlDialect>
+    | {
+        [D in SqlDialect]: C["sqlType"][D] extends undefined ? D : never;
+      }[SqlDialect]
+  : never;
 
 type GeneratedColumnSetting =
   | { readonly generated: true }

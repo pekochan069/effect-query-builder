@@ -5,6 +5,7 @@ import {
   Table,
 } from "@pekochan069/effect-query-builder";
 import type {
+  Column,
   ColumnOptions,
   SqlTypeDeclaration,
   TableOptions,
@@ -216,6 +217,26 @@ const eitherNativeCreate = Ddl.createTable(
 
 export type CreateUsesDialectsCommonToBothPossibleTables = Check<
   Types.Equals<FragmentDialect<typeof eitherNativeCreate>, "pg">
+>;
+
+type HostColumn = Column & Pick<typeof anotherNativeTable.c.host, "sqlType">;
+
+const annotatedNativeTable: Omit<typeof anotherNativeTable, "c"> & {
+  readonly c: { readonly host: HostColumn };
+} = anotherNativeTable;
+
+const annotatedNativeCreate = Ddl.createTable(annotatedNativeTable);
+
+const annotatedNativeAlter = Ddl.alterTable(annotatedNativeTable).addColumn(
+  annotatedNativeTable.c.host
+);
+
+export type AnnotatedNativeCreateUsesKnownDialects = Check<
+  Types.Equals<FragmentDialect<typeof annotatedNativeCreate>, "pg">
+>;
+
+export type AnnotatedNativeAlterUsesKnownDialects = Check<
+  Types.Equals<FragmentDialect<typeof annotatedNativeAlter>, "pg">
 >;
 
 declare const dynamicFallback: string | undefined;
