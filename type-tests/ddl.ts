@@ -4,6 +4,11 @@ import {
   from,
   Table,
 } from "@pekochan069/effect-query-builder";
+import type {
+  ColumnOptions,
+  SqlTypeDeclaration,
+  TableOptions,
+} from "@pekochan069/effect-query-builder";
 import * as Ddl from "@pekochan069/effect-query-builder/ddl";
 import { Effect, Schema } from "effect";
 import type { Types } from "effect";
@@ -222,6 +227,205 @@ export const tableWithDynamicFallback = Table.fromSchema(
 );
 
 const hostSchema = Schema.Struct({ address: Schema.String });
+
+const optionalDescriptor = defineSqlType({
+  pg: condition ? { name: "inet" } : undefined,
+});
+
+const tableWithOptionalDescriptor = Table.fromSchema("hosts", hostSchema, {
+  columns: { address: { nativeType: optionalDescriptor } },
+});
+
+const optionalDescriptorCreate = Ddl.createTable(tableWithOptionalDescriptor);
+
+export type OptionalDescriptorSupportsNoDialect = Check<
+  Types.Equals<FragmentDialect<typeof optionalDescriptorCreate>, never>
+>;
+
+export type OptionalDescriptorRetainsPossibleSqlType = Check<
+  Types.Equals<
+    typeof tableWithOptionalDescriptor.c.address.sqlType.pg,
+    string | undefined
+  >
+>;
+
+export type MissingDescriptorRetainsUndefinedSqlType = Check<
+  Types.Equals<
+    typeof tableWithOptionalDescriptor.c.address.sqlType.sqlite,
+    undefined
+  >
+>;
+
+const widenedDeclaration: SqlTypeDeclaration = inet;
+
+const tableWithWidenedDeclaration = Table.fromSchema("hosts", hostSchema, {
+  columns: { address: { nativeType: widenedDeclaration } },
+});
+
+const widenedDeclarationCreate = Ddl.createTable(tableWithWidenedDeclaration);
+
+export type WidenedDeclarationSupportsNoDialect = Check<
+  Types.Equals<FragmentDialect<typeof widenedDeclarationCreate>, never>
+>;
+
+const tableWithOptionalFallback = Table.fromSchema("hosts", hostSchema, {
+  columns: {
+    address: {
+      nativeType: inet,
+      sqlType: { sqlite: condition ? "TEXT" : undefined },
+    },
+  },
+});
+
+const optionalFallbackAlter = Ddl.alterTable(
+  tableWithOptionalFallback
+).addColumn(tableWithOptionalFallback.c.address);
+
+export type OptionalFallbackSupportsOnlyPostgres = Check<
+  Types.Equals<FragmentDialect<typeof optionalFallbackAlter>, "pg">
+>;
+
+const tableWithOptionalNativeType = Table.fromSchema("hosts", hostSchema, {
+  columns: { address: { nativeType: condition ? inet : undefined } },
+});
+
+const optionalNativeTypeCreate = Ddl.createTable(tableWithOptionalNativeType);
+
+export type OptionalNativeTypeSupportsOnlyPostgres = Check<
+  Types.Equals<FragmentDialect<typeof optionalNativeTypeCreate>, "pg">
+>;
+
+const tableWithConditionalOptions = Table.fromSchema("hosts", hostSchema, {
+  columns: {
+    address: condition ? { nativeType: inet } : { default: "'::1'" },
+  },
+});
+
+const conditionalOptionsCreate = Ddl.createTable(tableWithConditionalOptions);
+
+export type ConditionalOptionsSupportOnlyPostgres = Check<
+  Types.Equals<FragmentDialect<typeof conditionalOptionsCreate>, "pg">
+>;
+
+declare const optionalSettings: {
+  readonly columns?: {
+    readonly address?: { readonly nativeType: typeof inet };
+  };
+};
+
+const optionalSettingsCreate = Ddl.createTable(
+  Table.fromSchema("hosts", hostSchema, optionalSettings)
+);
+
+export type OptionalSettingsSupportOnlyPostgres = Check<
+  Types.Equals<FragmentDialect<typeof optionalSettingsCreate>, "pg">
+>;
+
+declare const widenedOptions: TableOptions<"address">;
+
+const widenedOptionsCreate = Ddl.createTable(
+  Table.fromSchema("hosts", hostSchema, widenedOptions)
+);
+
+export type WidenedOptionsSupportNoDialect = Check<
+  Types.Equals<FragmentDialect<typeof widenedOptionsCreate>, never>
+>;
+
+declare const legacyOptions: {
+  readonly columns?: Readonly<
+    Record<string, Omit<ColumnOptions, "nativeType">>
+  >;
+};
+
+const legacyOptionsCreate = Ddl.createTable(
+  Table.fromSchema("hosts", hostSchema, legacyOptions)
+);
+
+export type WidenedLegacyOptionsSupportAllDialects = Check<
+  Types.Equals<
+    FragmentDialect<typeof legacyOptionsCreate>,
+    "pg" | "sqlite" | "mysql"
+  >
+>;
+
+const explicitSchema = Table.fromSchema<"hosts", typeof hostSchema.fields>(
+  "hosts",
+  hostSchema,
+  { primaryKey: "address" }
+);
+
+const explicitSchemaCreate = Ddl.createTable(explicitSchema);
+
+export type ExplicitSchemaLegacyOptionsSupportAllDialects = Check<
+  Types.Equals<
+    FragmentDialect<typeof explicitSchemaCreate>,
+    "pg" | "sqlite" | "mysql"
+  >
+>;
+
+const hostModel = Model.Struct(hostSchema.fields);
+
+const explicitModel = Table.fromModel<"hosts", typeof hostModel>(
+  "hosts",
+  hostModel,
+  { primaryKey: "address" }
+);
+
+const explicitModelCreate = Ddl.createTable(explicitModel);
+
+export type ExplicitModelLegacyOptionsSupportAllDialects = Check<
+  Types.Equals<
+    FragmentDialect<typeof explicitModelCreate>,
+    "pg" | "sqlite" | "mysql"
+  >
+>;
+
+const explicitWidenedOptionsCreate = Ddl.createTable(
+  Table.fromSchema<"hosts", typeof hostSchema.fields>(
+    "hosts",
+    hostSchema,
+    widenedOptions
+  )
+);
+
+export type ExplicitWidenedOptionsSupportNoDialect = Check<
+  Types.Equals<FragmentDialect<typeof explicitWidenedOptionsCreate>, never>
+>;
+
+const stringKey = "2";
+
+const numericKeyTable = Table.fromSchema(
+  "hosts",
+  Schema.Struct({ 1: Schema.String, 2: Schema.String }),
+  {
+    columns: {
+      1: { nativeType: inet },
+      [stringKey]: { nativeType: inet, sqlType: { sqlite: "TEXT" } },
+    },
+  }
+);
+
+const numericKeyCreate = Ddl.createTable(numericKeyTable);
+
+const numericKeyAlter = Ddl.alterTable(numericKeyTable).addColumn(
+  numericKeyTable.c[1]
+);
+
+export type NumericOptionsKeyRestrictsCreate = Check<
+  Types.Equals<FragmentDialect<typeof numericKeyCreate>, "pg">
+>;
+
+export type NumericOptionsKeyRestrictsAlter = Check<
+  Types.Equals<FragmentDialect<typeof numericKeyAlter>, "pg">
+>;
+
+const stringOptionsKeyAlter = Ddl.alterTable(numericKeyTable).addColumn(
+  numericKeyTable.c[2]
+);
+
+export type StringOptionsKeyRestrictsAlter = Check<
+  Types.Equals<FragmentDialect<typeof stringOptionsKeyAlter>, "pg" | "sqlite">
+>;
 
 const overlappingOptions = {
   columns: { address: { nativeType: inet, sqlType: { pg: "TEXT" } } },

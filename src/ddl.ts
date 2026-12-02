@@ -20,7 +20,7 @@ import type { ForeignKeyTarget, TableDefinition } from "./ddl-compile.ts";
 import { supportsAlterTableConstraints } from "./ddl-invariants.ts";
 import { getClientDialect, unsupportedDialect } from "./dialect.ts";
 import type { SqlDialect } from "./kernel/compile.ts";
-import type { Column } from "./table.ts";
+import type { MissingColumnDialect } from "./table.ts";
 
 export interface DdlStatement<
   D extends SqlDialect = SqlDialect,
@@ -87,13 +87,15 @@ type CreateTableColumn<T extends TableDefinition> = T extends TableDefinition
   ? TableColumn<T>
   : never;
 
-type MissingColumnDialect<C> = C extends Column
-  ? {
-      [D in SqlDialect]: C["sqlType"][D] extends undefined ? D : never;
-    }[SqlDialect]
-  : never;
-
 type ColumnDialects<C> = Exclude<SqlDialect, MissingColumnDialect<C>>;
+
+type CreateTableDialects<
+  T extends TableDefinition,
+  Strict extends boolean,
+> = Extract<
+  ColumnDialects<CreateTableColumn<T>>,
+  Strict extends true ? "sqlite" : SqlDialect
+>;
 
 export const createTable = <
   const T extends TableDefinition,
@@ -105,12 +107,7 @@ export const createTable = <
     strict,
   }: { readonly ifNotExists?: boolean; readonly strict?: Strict } = {}
 ) =>
-  ddlStatement<
-    Extract<
-      ColumnDialects<CreateTableColumn<T>>,
-      Strict extends true ? "sqlite" : SqlDialect
-    >
-  >("CREATE TABLE", (dialect) =>
+  ddlStatement<CreateTableDialects<T, Strict>>("CREATE TABLE", (dialect) =>
     renderCreateTable(table, { ifNotExists, strict: strict === true }, dialect)
   );
 

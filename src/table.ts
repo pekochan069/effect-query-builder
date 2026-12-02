@@ -54,6 +54,7 @@ type TableSchema<Name extends QualifiedName> = Name extends QualifiedName
 
 const ColumnTypeId = Symbol("effect-query-builder/Column");
 const TableTypeId = Symbol("effect-query-builder/Table");
+declare const MissingSqlTypeDialects: unique symbol;
 const definitionColumns = new WeakSet<ForeignKey["references"][number]>();
 
 export interface Column<
@@ -62,8 +63,10 @@ export interface Column<
   Field extends Schema.Constraint = Schema.Constraint,
   IsNullable extends boolean = Nullable<Field["Encoded"]>,
   SchemaName extends QualifiedName["schema"] = TableSchema<Name>,
+  MissingDialects = unknown,
 > {
   readonly [ColumnTypeId]: SchemaName;
+  readonly [MissingSqlTypeDialects]?: MissingDialects;
   readonly table: Name;
   readonly key: Key;
   readonly name: string;
@@ -87,14 +90,17 @@ type Columns<
   readonly [Key in KeyOf<Fields> as `${Key}`]: Column<
     Name,
     `${Key}`,
-    Fields[Key]
+    Fields[Key],
+    Nullable<Fields[Key]["Encoded"]>,
+    TableSchema<Name>,
+    MissingSettingDialects<NativeColumnSetting<Options, `${Key}`>>
   > & {
     readonly name: ColumnSetting<Options, Key> extends {
       readonly name: infer PhysicalName extends string;
     }
       ? PhysicalName
       : string;
-  } & NativeColumnMetadata<ColumnSetting<Options, Key>>;
+  } & DeclaredNativeMetadata<NativeColumnSetting<Options, `${Key}`>>;
 };
 
 export interface ColumnOptions {
@@ -106,15 +112,22 @@ export interface ColumnOptions {
   readonly autoIncrement?: boolean;
 }
 
-type SqlTypeDialects<Entries, Value> = {
-  [D in keyof Entries & SqlDialect]-?: Extract<Entries[D], Value> extends never
-    ? never
-    : D;
-}[keyof Entries & SqlDialect];
+type OptionValue<Options, Key extends PropertyKey> = Options extends unknown
+  ? Key extends keyof Options
+    ? Options[Key]
+    : undefined
+  : never;
 
-type MissingFallbackDialects<Override> = Override extends string
-  ? never
-  : Exclude<SqlDialect, SqlTypeDialects<Override, string>>;
+type SettingsByColumnKey<Settings> = {
+  [
+    Key in keyof Settings as Key extends string | number ? `${Key}` : never
+  ]: Settings[Key];
+};
+
+type NativeColumnSetting<Options, Key extends string> = OptionValue<
+  SettingsByColumnKey<OptionValue<Options, "columns">>,
+  Key
+>;
 
 type ConflictingSqlTypeDialects<Setting> = {
   [D in SqlDialect]: [Setting] extends [
@@ -127,24 +140,56 @@ type ConflictingSqlTypeDialects<Setting> = {
     : never;
 }[SqlDialect];
 
-type NativeColumnMetadata<Setting> = Setting extends {
+type MissingNativeDialects<Declaration, Override> = [Declaration] extends [
+  never,
+]
+  ? never
+  : {
+      [D in SqlDialect]: [Declaration] extends [
+        Readonly<Record<D, SqlTypeDescriptor>>,
+      ]
+        ? never
+        : [Override] extends [string | Readonly<Record<D, string>>]
+          ? never
+          : D;
+    }[SqlDialect];
+
+type MissingSettingDialects<Setting> = Setting extends unknown
+  ? MissingNativeDialects<
+      Extract<OptionValue<Setting, "nativeType">, SqlTypeDeclaration>,
+      OptionValue<Setting, "sqlType">
+    >
+  : never;
+
+type KnownMissingSqlTypeDialects<Declaration, Override> = {
+  [D in SqlDialect]: [
+    | Extract<OptionValue<Declaration, D>, SqlTypeDescriptor>
+    | Extract<Override | OptionValue<Override, D>, string>,
+  ] extends [never]
+    ? D
+    : never;
+}[SqlDialect];
+
+type DeclaredNativeMetadata<Setting> = Setting extends {
   readonly nativeType: infer Declaration extends SqlTypeDeclaration;
 }
   ? {
       readonly nativeType: FrozenSqlType<Declaration>;
       readonly sqlType: {
         readonly [
-          D in Exclude<
-            SqlDialect,
-            SqlTypeDialects<Declaration, SqlTypeDescriptor>
-          > &
-            MissingFallbackDialects<
-              Setting extends ColumnOptions ? Setting["sqlType"] : undefined
-            >
+          D in KnownMissingSqlTypeDialects<
+            Declaration,
+            OptionValue<Setting, "sqlType">
+          >
         ]: undefined;
       };
     }
   : unknown;
+
+export type MissingColumnDialect<C> = Extract<
+  OptionValue<C, typeof MissingSqlTypeDialects>,
+  SqlDialect
+>;
 
 type GeneratedColumnSetting =
   | { readonly generated: true }
@@ -197,6 +242,15 @@ export interface TableOptions<
   readonly columns?: Readonly<Record<string, ColumnOptions | undefined>>;
   readonly naming?: ColumnNaming;
 }
+
+type LegacyTableOptions<Key extends string> = TableOptions<Key> & {
+  readonly columns?: Readonly<
+    Record<
+      string,
+      (ColumnOptions & { readonly nativeType?: undefined }) | undefined
+    >
+  >;
+};
 
 type ColumnSetting<Options, Key extends string | number> = Options extends {
   readonly columns: infer Settings;
@@ -922,7 +976,17 @@ const tableFactory = (naming?: ColumnNaming) => {
   function fromSchema<
     const Name extends TableName,
     Fields extends Schema.Struct.Fields,
-    const Options extends TableOptions<NoInfer<ColumnKey<Fields>>> | undefined,
+  >(
+    name: Name,
+    schema: Schema.Struct<Fields>
+  ): SchemaTable<Name, Fields, undefined>;
+
+  function fromSchema<
+    const Name extends TableName,
+    Fields extends Schema.Struct.Fields,
+    const Options extends TableOptions<NoInfer<ColumnKey<Fields>>> | undefined =
+      | LegacyTableOptions<NoInfer<ColumnKey<Fields>>>
+      | undefined,
   >(
     name: Name,
     schema: Schema.Struct<Fields>,
@@ -971,6 +1035,20 @@ const tableFactory = (naming?: ColumnNaming) => {
       options
     );
   }
+
+  function fromModel<
+    const Name extends TableName,
+    M extends ModelInput,
+    const Options extends
+      | TableOptions<NoInfer<ColumnKey<ModelTableFields<M>>>>
+      | undefined =
+      | LegacyTableOptions<NoInfer<ColumnKey<ModelTableFields<M>>>>
+      | undefined,
+  >(
+    name: Name,
+    model: M,
+    options: Options & ColumnOptionsCheck<ModelTableFields<M>, NoInfer<Options>>
+  ): ModelTable<Name, M, Options>;
 
   function fromModel<
     const Name extends TableName,
