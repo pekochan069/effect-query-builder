@@ -6,6 +6,7 @@ import {
   postgresSerialType,
   renderDefaultClause,
   renderNullabilityClause,
+  renderStrictClause,
   schemaForDdl,
   sqliteDefaultSchema,
   supportsForeignKeyAction,
@@ -94,8 +95,13 @@ const columnType = (column: Column, dialect: SqlDialect) => {
   const type = column.sqlType[dialect]?.trim();
 
   if (type === undefined || type === "") {
+    const hint =
+      column.nativeType === undefined
+        ? "set its sqlType"
+        : "declare its nativeType or set its sqlType";
+
     throw new DdlInputError(
-      `No SQL type for ${column.table.name}.${column.key} on ${dialect}; set its sqlType`
+      `No SQL type for ${column.table.name}.${column.key} on ${dialect}; ${hint}`
     );
   }
 
@@ -256,10 +262,19 @@ const getColumns = (table: TableDefinition, keys: readonly string[]) =>
 
 export const renderCreateTable = (
   table: TableDefinition,
-  ifNotExists: boolean,
+  {
+    ifNotExists,
+    strict,
+  }: { readonly ifNotExists: boolean; readonly strict: boolean },
   dialect: SqlDialect
 ) => {
   requireTable(table);
+
+  const suffix = renderStrictClause(strict, dialect);
+
+  if (suffix === undefined) {
+    throw new DdlInputError("CREATE TABLE STRICT is only supported by SQLite");
+  }
 
   const columns = Object.values(table.c);
 
@@ -301,7 +316,7 @@ export const renderCreateTable = (
     );
   }
 
-  return `CREATE TABLE${ifNotExists ? " IF NOT EXISTS" : ""} ${quoteQualified(table.identifier, dialect)} (${definitions.join(", ")})`;
+  return `CREATE TABLE${ifNotExists ? " IF NOT EXISTS" : ""} ${quoteQualified(table.identifier, dialect)} (${definitions.join(", ")})${suffix}`;
 };
 
 export const requireColumn = (table: TableDefinition, column: Column) => {

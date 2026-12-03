@@ -18,7 +18,7 @@ import * as Model from "effect/schema/Model";
 import { SqlClient, Statement } from "effect/sql";
 import type { SqlConnection } from "effect/sql";
 
-import { Table } from "../src/index.ts";
+import { defineSqlType, Table } from "../src/index.ts";
 import type { TableOptions } from "../src/index.ts";
 import type { QualifiedName } from "../src/kernel/ast.ts";
 
@@ -110,6 +110,172 @@ test("derives SQL type and nullability from the encoded schema", () => {
     sqlite: "BLOB",
     mysql: "BLOB",
   });
+});
+
+const bindAmount = (value: string) => value;
+const readAmount = (column: Statement.Fragment) => column;
+
+test("preserves explicitly undefined SQL type descriptors", () => {
+  expect(defineSqlType({ pg: undefined })).toStrictEqual({ pg: undefined });
+});
+
+test("captures mutable SQL type names and modifiers when defining a native type", () => {
+  const name: [string, string] = ["app", "amount"];
+  const modifiers = [12, 2];
+  const native = defineSqlType({ pg: { name, modifiers } });
+
+  name[0] = "other";
+  modifiers.push(1);
+
+  expect(native.pg.name).toEqual(["app", "amount"]);
+  expect(native.pg.modifiers).toEqual([12, 2]);
+});
+
+test.each([
+  ["negative", -1],
+  ["fractional", 1.5],
+  ["NaN", Number.NaN],
+  ["infinite", Number.POSITIVE_INFINITY],
+  ["unsafe integer", Number.MAX_SAFE_INTEGER + 1],
+])("rejects a %s native SQL type modifier", (_, modifier) => {
+  const nativeType = defineSqlType({
+    pg: { name: "numeric", modifiers: [12, modifier] },
+  });
+
+  expect(() =>
+    Table.fromSchema("values", Schema.Struct({ value: Schema.Number }), {
+      columns: { value: { nativeType } },
+    })
+  ).toThrow(TypeError);
+});
+
+test.each([
+  ["an empty name", { name: "", modifiers: [12, 2] }],
+  ["a whitespace-only name", { name: " \t\n", array: true }],
+  ["a NUL-containing name", { name: "text\0" }],
+  ["a NUL-containing name and custom DDL", { name: "text\0", ddl: "TEXT" }],
+  ["empty custom DDL", { name: "text", ddl: "" }],
+  ["whitespace-only custom DDL", { name: "text", ddl: " \t\n" }],
+  ["NUL-containing custom DDL", { name: "text", ddl: "TEXT\0" }],
+] as const)("rejects a native SQL type with %s", (_, descriptor) => {
+  const nativeType = defineSqlType({ pg: descriptor });
+
+  expect(() =>
+    Table.fromSchema("values", Schema.Struct({ value: Schema.String }), {
+      columns: { value: { nativeType } },
+    })
+  ).toThrow(TypeError);
+});
+
+test("rejects an empty native SQL type identifier path", () => {
+  const name: [string, ...string[]] = ["text"];
+  name.pop();
+  const nativeType = defineSqlType({ pg: { name, array: true } });
+
+  expect(() =>
+    Table.fromSchema("values", Schema.Struct({ value: Schema.String }), {
+      columns: { value: { nativeType } },
+    })
+  ).toThrow(TypeError);
+});
+
+test.each([
+  ["empty", ["app", ""]],
+  ["NUL-containing", ["app\0", "type"]],
+] as const)("rejects %s native SQL type identifiers", (_, name) => {
+  const nativeType = defineSqlType({ pg: { name } });
+
+  expect(() =>
+    Table.fromSchema("values", Schema.Struct({ value: Schema.String }), {
+      columns: { value: { nativeType } },
+    })
+  ).toThrow(TypeError);
+});
+
+test("keeps native type metadata and SQL stable after column options change", () => {
+  const nativeType = { pg: { name: "TEXT" } };
+
+  const table = Table.fromSchema(
+    "values",
+    Schema.Struct({ value: Schema.String }),
+    { columns: { value: { nativeType } } }
+  );
+
+  nativeType.pg.name = "UUID";
+
+  expect(table.c.value.nativeType.pg.name).toBe("TEXT");
+  expect(table.c.value.sqlType.pg).toBe("TEXT");
+});
+
+test("retains the native SQL type on schema and Model columns", () => {
+  const castTarget = Statement.fragment([Statement.literal("numeric(12,2)")]);
+
+  const amount = defineSqlType({
+    pg: {
+      name: "numeric",
+      modifiers: [12, 2],
+      castTarget,
+      bind: bindAmount,
+      read: readAmount,
+    },
+  });
+
+  const fields = { amount: Schema.NumberFromString };
+  const options = { columns: { amount: { nativeType: amount } } };
+  const struct = Table.fromSchema("payments", Schema.Struct(fields), options);
+  const model = Table.fromModel("payments", Model.Struct(fields), options);
+
+  for (const table of [struct, model]) {
+    expect(table.c.amount.nativeType?.pg).toMatchObject({
+      name: "numeric",
+      modifiers: [12, 2],
+      castTarget,
+      bind: bindAmount,
+      read: readAmount,
+    });
+    expect(table.c.amount.sqlType.pg).toBe("numeric(12,2)");
+  }
+});
+
+test("uses explicit SQL type fallbacks and preserves legacy schema inference", () => {
+  const address = defineSqlType({ pg: { name: "inet" } });
+
+  const hosts = Table.fromSchema(
+    "hosts",
+    Schema.Struct({ address: Schema.String, description: Schema.String }),
+    {
+      columns: {
+        address: { nativeType: address, sqlType: { sqlite: "TEXT" } },
+        description: { sqlType: { mysql: "VARCHAR(50)" } },
+      },
+    }
+  );
+
+  expect(hosts.c.address.sqlType).toEqual({
+    mysql: undefined,
+    pg: "inet",
+    sqlite: "TEXT",
+  });
+  expect(hosts.c.description.sqlType).toEqual({
+    mysql: "VARCHAR(50)",
+    pg: "TEXT",
+    sqlite: "TEXT",
+  });
+});
+
+test("rejects native and legacy overrides for the same SQL dialect", () => {
+  const address = defineSqlType({ pg: { name: "inet" } });
+  const schema = Schema.Struct({ address: Schema.String });
+
+  for (const sqlType of ["TEXT", { pg: "TEXT" }]) {
+    const options: TableOptions<"address"> = {
+      columns: { address: { nativeType: address, sqlType } },
+    };
+
+    expect(() => Table.fromSchema("hosts", schema, options)).toThrow(
+      /hosts\.address.*put its pg DDL in nativeType/u
+    );
+  }
 });
 
 test("infers SQL storage from enum values", () => {

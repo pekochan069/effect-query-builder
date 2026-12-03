@@ -16,9 +16,17 @@ import type { SqlTypes } from "./column-storage.ts";
 import {
   foreignKeyTargetsMatch,
   hasGeneratedStorage,
+  resolveSqlType,
 } from "./ddl-invariants.ts";
 import type { QualifiedName } from "./kernel/ast.ts";
+import type { SqlDialect } from "./kernel/compile.ts";
 import { isValidSqlIdentifier } from "./kernel/invariants.ts";
+import { defineSqlType, renderSqlType } from "./sql-type.ts";
+import type {
+  FrozenSqlType,
+  SqlTypeDeclaration,
+  SqlTypeDescriptor,
+} from "./sql-type.ts";
 
 type KeyOf<Fields> = Extract<keyof Fields, string | number>;
 
@@ -46,6 +54,7 @@ type TableSchema<Name extends QualifiedName> = Name extends QualifiedName
 
 const ColumnTypeId = Symbol("effect-query-builder/Column");
 const TableTypeId = Symbol("effect-query-builder/Table");
+declare const MissingSqlTypeDialects: unique symbol;
 const definitionColumns = new WeakSet<ForeignKey["references"][number]>();
 
 export interface Column<
@@ -54,14 +63,17 @@ export interface Column<
   Field extends Schema.Constraint = Schema.Constraint,
   IsNullable extends boolean = Nullable<Field["Encoded"]>,
   SchemaName extends QualifiedName["schema"] = TableSchema<Name>,
+  MissingDialects = unknown,
 > {
   readonly [ColumnTypeId]: SchemaName;
+  readonly [MissingSqlTypeDialects]?: MissingDialects;
   readonly table: Name;
   readonly key: Key;
   readonly name: string;
   readonly schema: Field;
   readonly nullable: IsNullable;
   readonly sqlType: SqlTypes;
+  readonly nativeType?: SqlTypeDeclaration;
   readonly default?: string;
   readonly generated: boolean;
   readonly autoIncrement?: true;
@@ -78,23 +90,108 @@ type Columns<
   readonly [Key in KeyOf<Fields> as `${Key}`]: Column<
     Name,
     `${Key}`,
-    Fields[Key]
+    Fields[Key],
+    Nullable<Fields[Key]["Encoded"]>,
+    TableSchema<Name>,
+    MissingSettingDialects<NativeColumnSetting<Options, `${Key}`>>
   > & {
     readonly name: ColumnSetting<Options, Key> extends {
       readonly name: infer PhysicalName extends string;
     }
       ? PhysicalName
       : string;
-  };
+  } & DeclaredNativeMetadata<NativeColumnSetting<Options, `${Key}`>>;
 };
 
 export interface ColumnOptions {
   readonly name?: string;
   readonly sqlType?: string | Readonly<Partial<SqlTypes>>;
+  readonly nativeType?: SqlTypeDeclaration;
   readonly default?: string;
   readonly generated?: boolean;
   readonly autoIncrement?: boolean;
 }
+
+type OptionValue<Options, Key extends PropertyKey> = Options extends unknown
+  ? Key extends keyof Options
+    ? Options[Key]
+    : undefined
+  : never;
+
+type SettingsByColumnKey<Settings> = {
+  [
+    Key in keyof Settings as Key extends string | number ? `${Key}` : never
+  ]: Settings[Key];
+};
+
+type NativeColumnSetting<Options, Key extends string> = OptionValue<
+  SettingsByColumnKey<OptionValue<Options, "columns">>,
+  Key
+>;
+
+type ConflictingSqlTypeDialects<Setting> = {
+  [D in SqlDialect]: [Setting] extends [
+    {
+      readonly nativeType: Readonly<Record<D, SqlTypeDescriptor>>;
+      readonly sqlType: string | Readonly<Record<D, string>>;
+    },
+  ]
+    ? D
+    : never;
+}[SqlDialect];
+
+type MissingNativeDialects<Declaration, Override> = [Declaration] extends [
+  never,
+]
+  ? never
+  : {
+      [D in SqlDialect]: [Declaration] extends [
+        Readonly<Record<D, SqlTypeDescriptor>>,
+      ]
+        ? never
+        : [Override] extends [string | Readonly<Record<D, string>>]
+          ? never
+          : D;
+    }[SqlDialect];
+
+type MissingSettingDialects<Setting> = Setting extends unknown
+  ? MissingNativeDialects<
+      Extract<OptionValue<Setting, "nativeType">, SqlTypeDeclaration>,
+      OptionValue<Setting, "sqlType">
+    >
+  : never;
+
+type KnownMissingSqlTypeDialects<Declaration, Override> = {
+  [D in SqlDialect]: [
+    | Extract<OptionValue<Declaration, D>, SqlTypeDescriptor>
+    | Extract<Override | OptionValue<Override, D>, string>,
+  ] extends [never]
+    ? D
+    : never;
+}[SqlDialect];
+
+type DeclaredNativeMetadata<Setting> = Setting extends {
+  readonly nativeType: infer Declaration extends SqlTypeDeclaration;
+}
+  ? {
+      readonly nativeType: FrozenSqlType<Declaration>;
+      readonly sqlType: {
+        readonly [
+          D in KnownMissingSqlTypeDialects<
+            Declaration,
+            OptionValue<Setting, "sqlType">
+          >
+        ]: undefined;
+      };
+    }
+  : unknown;
+
+export type MissingColumnDialect<C> = C extends Column
+  ? | Extract<C[typeof MissingSqlTypeDialects], SqlDialect>
+    | {
+        [D in SqlDialect]: C["sqlType"][D] extends undefined ? D : never;
+      }[SqlDialect]
+  : never;
 
 type GeneratedColumnSetting =
   | { readonly generated: true }
@@ -148,6 +245,15 @@ export interface TableOptions<
   readonly naming?: ColumnNaming;
 }
 
+type LegacyTableOptions<Key extends string> = TableOptions<Key> & {
+  readonly columns?: Readonly<
+    Record<
+      string,
+      (ColumnOptions & { readonly nativeType?: undefined }) | undefined
+    >
+  >;
+};
+
 type ColumnSetting<Options, Key extends string | number> = Options extends {
   readonly columns: infer Settings;
 }
@@ -165,7 +271,13 @@ type ColumnOptionsCheck<Fields, Options> = Options extends {
 }
   ? string extends keyof Settings
     ? unknown
-    : Exclude<keyof Settings, KeyOf<Fields> | ColumnKey<Fields>> extends never
+    :
+          | Exclude<keyof Settings, KeyOf<Fields> | ColumnKey<Fields>>
+          | {
+              [Key in keyof Settings]-?: ConflictingSqlTypeDialects<
+                Settings[Key]
+              >;
+            }[keyof Settings] extends never
       ? unknown
       : never
   : unknown;
@@ -339,6 +451,40 @@ const fieldEntries = (fields: Schema.Struct.Fields) => {
   return Object.entries(fields);
 };
 
+const columnSqlTypes = (
+  inferred: SqlTypes,
+  override: ColumnOptions["sqlType"],
+  native: ColumnOptions["nativeType"],
+  qualifiedKey: string
+) => {
+  const resolve = (dialect: SqlDialect) => {
+    const descriptor = native?.[dialect];
+
+    const fallback = Predicate.isString(override)
+      ? override
+      : override?.[dialect];
+
+    if (descriptor !== undefined && fallback !== undefined) {
+      throw new TypeError(
+        `Conflicting SQL types for ${qualifiedKey}; put its ${dialect} DDL in nativeType`
+      );
+    }
+
+    return resolveSqlType(
+      inferred[dialect],
+      fallback,
+      descriptor === undefined ? undefined : renderSqlType(descriptor, dialect),
+      native !== undefined
+    );
+  };
+
+  return Object.freeze({
+    pg: resolve("pg"),
+    sqlite: resolve("sqlite"),
+    mysql: resolve("mysql"),
+  });
+};
+
 function makeColumns<
   Name extends QualifiedName,
   Fields extends Schema.Struct.Fields,
@@ -371,9 +517,12 @@ function makeColumns(
       const column = settings.get(key);
       settings.delete(key);
       const { nullable, sqlType } = inferColumnStorage(schema.ast);
-      const override = column?.sqlType;
       const name = column?.name ?? columnName(key, options?.naming ?? naming);
       validateIdentifier(name);
+      const declaration = column?.nativeType;
+
+      const nativeType =
+        declaration === undefined ? undefined : defineSqlType(declaration);
 
       const metadata: Mutable<Column> = {
         [ColumnTypeId]: table.schema,
@@ -383,17 +532,18 @@ function makeColumns(
         name,
         nullable,
         schema,
-        sqlType: Object.freeze(
-          Predicate.isString(override)
-            ? { pg: override, sqlite: override, mysql: override }
-            : {
-                pg: override?.pg ?? sqlType.pg,
-                sqlite: override?.sqlite ?? sqlType.sqlite,
-                mysql: override?.mysql ?? sqlType.mysql,
-              }
+        sqlType: columnSqlTypes(
+          sqlType,
+          column?.sqlType,
+          nativeType,
+          `${table.name}.${key}`
         ),
         table,
       };
+
+      if (nativeType !== undefined) {
+        metadata.nativeType = nativeType;
+      }
 
       if (column?.autoIncrement === true) {
         metadata.autoIncrement = true;
@@ -828,7 +978,17 @@ const tableFactory = (naming?: ColumnNaming) => {
   function fromSchema<
     const Name extends TableName,
     Fields extends Schema.Struct.Fields,
-    const Options extends TableOptions<NoInfer<ColumnKey<Fields>>> | undefined,
+  >(
+    name: Name,
+    schema: Schema.Struct<Fields>
+  ): SchemaTable<Name, Fields, undefined>;
+
+  function fromSchema<
+    const Name extends TableName,
+    Fields extends Schema.Struct.Fields,
+    const Options extends TableOptions<NoInfer<ColumnKey<Fields>>> | undefined =
+      | LegacyTableOptions<NoInfer<ColumnKey<Fields>>>
+      | undefined,
   >(
     name: Name,
     schema: Schema.Struct<Fields>,
@@ -877,6 +1037,20 @@ const tableFactory = (naming?: ColumnNaming) => {
       options
     );
   }
+
+  function fromModel<
+    const Name extends TableName,
+    M extends ModelInput,
+    const Options extends
+      | TableOptions<NoInfer<ColumnKey<ModelTableFields<M>>>>
+      | undefined =
+      | LegacyTableOptions<NoInfer<ColumnKey<ModelTableFields<M>>>>
+      | undefined,
+  >(
+    name: Name,
+    model: M,
+    options: Options & ColumnOptionsCheck<ModelTableFields<M>, NoInfer<Options>>
+  ): ModelTable<Name, M, Options>;
 
   function fromModel<
     const Name extends TableName,

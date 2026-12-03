@@ -4,6 +4,10 @@ export type { ColumnNaming } from "./column-names.ts";
 
 export type { SqlTypes } from "./column-storage.ts";
 
+export { defineSqlType } from "./sql-type.ts";
+
+export type { SqlTypeDeclaration, SqlTypeDescriptor } from "./sql-type.ts";
+
 export { Table } from "./table.ts";
 
 export { findByGroup, findById } from "./table-resolver.ts";

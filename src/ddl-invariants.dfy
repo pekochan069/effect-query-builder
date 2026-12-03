@@ -3,11 +3,50 @@
 
 datatype Option<T> = None | Some(value: T)
 
+predicate IsSafeIntegerReal(x: real)
+{
+  x.Floor as real == x && -9007199254740991 <= x.Floor <= 9007199254740991
+}
+
+function TruncReal(x: real): (t: int)
+  ensures x >= 0.0 ==> t as real <= x < t as real + 1.0
+  ensures x < 0.0 ==> t as real - 1.0 < x <= t as real
+{
+  if x >= 0.0 then x.Floor else -((-x).Floor)
+}
+
 predicate SeqAll<T>(xs: seq<T>, p: T -> bool)
   ensures SeqAll(xs, p) <==> (forall x :: x in xs ==> p(x))
   decreases |xs|
 {
   |xs| == 0 || (p(xs[0]) && SeqAll(xs[1..], p))
+}
+
+function StringIndexOf(s: string, sub: string): int
+  ensures StringIndexOf(s, sub) == -1
+       || (0 <= StringIndexOf(s, sub) <= |s| - |sub| && s[StringIndexOf(s, sub)..StringIndexOf(s, sub) + |sub|] == sub)
+{
+  StringIndexOfFrom(s, sub, 0)
+}
+
+function StringIndexOfFrom(s: string, sub: string, from: int): int
+  ensures StringIndexOfFrom(s, sub, from) == -1
+       || (0 <= StringIndexOfFrom(s, sub, from) <= |s| - |sub|
+           && s[StringIndexOfFrom(s, sub, from)..StringIndexOfFrom(s, sub, from) + |sub|] == sub
+           && StringIndexOfFrom(s, sub, from) >= from)
+{
+  StringIndexOfFromN(s, sub, if from < 0 then 0 else from)
+}
+
+function StringIndexOfFromN(s: string, sub: string, from: nat): int
+  decreases |s| - from
+  ensures StringIndexOfFromN(s, sub, from) == -1
+       || (from <= StringIndexOfFromN(s, sub, from) <= |s| - |sub|
+           && s[StringIndexOfFromN(s, sub, from)..StringIndexOfFromN(s, sub, from) + |sub|] == sub)
+{
+  if from + |sub| > |s| then -1
+  else if s[from..from + |sub|] == sub then from as int
+  else StringIndexOfFromN(s, sub, from + 1)
 }
 
 predicate IsJSWhitespace(c: char)
@@ -57,6 +96,8 @@ datatype ForeignKeyTableName = ForeignKeyTableName(name: string, schema: Option<
 datatype ForeignKeyTargetColumn = ForeignKeyTargetColumn(table: ForeignKeyTableName)
 
 datatype GeneratedStorageOptions = GeneratedStorageOptions(generated: Option<bool>, autoIncrement: Option<bool>)
+
+type SqlTypeModifier = real
 
 function renderDefaultClause(expression: string): string
 {
@@ -175,6 +216,65 @@ function hasGeneratedStorage(options: Option<GeneratedStorageOptions>): bool
 
 lemma hasGeneratedStorage_ensures(options: Option<GeneratedStorageOptions>)
   ensures (hasGeneratedStorage(options) == ((match options { case Some(i_) => true case None => false }) && ((match options.value.generated { case Some(i_value) => (i_value == true) case None => false }) || (match options.value.autoIncrement { case Some(i_value) => (i_value == true) case None => false }))))
+{
+}
+
+function resolveSqlType(inferred: Option<string>, override: Option<string>, native: Option<string>, usesNative: bool): Option<string>
+{
+  match (match native { case Some(i_oc3_val) => Option.Some(i_oc3_val) case None => override }) {
+    case Some(i_oc4_val) =>
+      Option.Some(i_oc4_val)
+    case None =>
+      if usesNative then
+        Option.None
+      else
+        inferred
+  }
+}
+
+lemma resolveSqlType_ensures(inferred: Option<string>, override: Option<string>, native: Option<string>, usesNative: bool)
+  ensures (match native { case Some(i_native_val) => (match resolveSqlType(inferred, override, native, usesNative) { case Some(i_value) => (i_value == i_native_val) case None => false }) case None => true })
+  ensures (match override { case Some(i_override_val) => ((match native { case Some(i_) => false case None => true }) ==> (match resolveSqlType(inferred, override, native, usesNative) { case Some(i_value) => (i_value == i_override_val) case None => false })) case None => true })
+  ensures ((match native { case Some(i_) => false case None => true }) ==> (match override { case Some(i_) => false case None => true }) ==> usesNative ==> (match resolveSqlType(inferred, override, native, usesNative) { case Some(i_) => false case None => true }))
+  ensures ((match native { case Some(i_) => false case None => true }) ==> (match override { case Some(i_) => false case None => true }) ==> !(usesNative) ==> (resolveSqlType(inferred, override, native, usesNative) == inferred))
+{
+}
+
+function renderStrictClause(strict: bool, dialect: string): Option<string>
+{
+  if !(strict) then
+    Some("")
+  else
+    if (dialect == "sqlite") then
+      Option.Some(" STRICT")
+    else
+      Option.None
+}
+
+lemma renderStrictClause_ensures(strict: bool, dialect: string)
+  ensures (!(strict) ==> (match renderStrictClause(strict, dialect) { case Some(i_value) => (i_value == "") case None => false }))
+  ensures (strict ==> (dialect == "sqlite") ==> (match renderStrictClause(strict, dialect) { case Some(i_value) => (i_value == " STRICT") case None => false }))
+  ensures (strict ==> (dialect != "sqlite") ==> (match renderStrictClause(strict, dialect) { case Some(i_) => false case None => true }))
+{
+}
+
+function isValidSqlTypeExpression(text: string): bool
+{
+  ((|StringTrim(text)| > 0) && !((StringIndexOf(text, "\u0000") >= 0)))
+}
+
+lemma isValidSqlTypeExpression_ensures(text: string)
+  ensures (isValidSqlTypeExpression(text) == ((StringTrim(text) != "") && !((StringIndexOf(text, "\u0000") >= 0))))
+{
+}
+
+function isValidSqlTypeModifier(value: SqlTypeModifier): bool
+{
+  (IsSafeIntegerReal(value) && (value >= (0 as real)))
+}
+
+lemma isValidSqlTypeModifier_ensures(value: SqlTypeModifier)
+  ensures (isValidSqlTypeModifier(value) == (((value >= (0 as real)) && (value <= (9007199254740991 as real))) && ((TruncReal(value) as real) == value)))
 {
 }
 

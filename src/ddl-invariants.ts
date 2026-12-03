@@ -150,3 +150,44 @@ export const isUniformStorage = (
 
   return true;
 };
+
+//@ verify
+//@ contract Native columns require an explicit type for each dialect. Legacy columns may use schema inference.
+//@ ensures native !== undefined ==> \result === native
+//@ ensures native === undefined && override !== undefined ==> \result === override
+//@ ensures native === undefined && override === undefined && usesNative ==> \result === undefined
+//@ ensures native === undefined && override === undefined && !usesNative ==> \result === inferred
+export const resolveSqlType = (
+  inferred: string | undefined,
+  override: string | undefined,
+  native: string | undefined,
+  usesNative: boolean
+) => native ?? override ?? (usesNative ? undefined : inferred);
+
+export const renderStrictClause = (strict: boolean, dialect: string) => {
+  //@ verify
+  //@ contract A strict table requires SQLite and adds the STRICT option. A nonstrict table adds no option.
+  //@ ensures !strict ==> \result === ""
+  //@ ensures strict && dialect === "sqlite" ==> \result === " STRICT"
+  //@ ensures strict && dialect !== "sqlite" ==> \result === undefined
+  if (!strict) {
+    return "";
+  }
+
+  return dialect === "sqlite" ? " STRICT" : undefined;
+};
+
+//@ verify
+//@ contract Raw SQL type expressions have non-whitespace text and contain no NUL.
+//@ ensures \result === (text.trim() !== "" && !text.includes("\0"))
+export const isValidSqlTypeExpression = (text: string) =>
+  text.trim().length > 0 && !text.includes("\0");
+
+//@ type real
+type SqlTypeModifier = number;
+
+//@ verify
+//@ contract A valid modifier is a nonnegative integer in the JavaScript safe range.
+//@ ensures \result === (value >= 0 && value <= 9007199254740991 && Math.trunc(value) === value)
+export const isValidSqlTypeModifier = (value: SqlTypeModifier) =>
+  Number.isSafeInteger(value) && value >= 0;
