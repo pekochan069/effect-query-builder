@@ -75,7 +75,7 @@ export type Expression<Raw = never> = (
   | {
       readonly kind: "cast";
       readonly operand: Expression<Raw>;
-      readonly targets: Readonly<Partial<Record<SqlDialect, Raw>>>;
+      readonly native: SqlTypeUsage<Raw>;
     }
   | {
       readonly kind: "not";

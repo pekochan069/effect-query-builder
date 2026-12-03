@@ -22,8 +22,11 @@ import {
   Table,
   update,
 } from "../src/index.ts";
+import { mariadb } from "../src/mysql.ts";
+import { jsonbContains, jsonbGet, jsonbHasKey, jsonbText } from "../src/pg.ts";
 import { Pair, pairCodec, PairEntry } from "./fixtures/native-pair-codec.ts";
 import {
+  mariadbLayer,
   mysql8Layer,
   pgvectorLayer,
   postgresCodecLayer,
@@ -541,6 +544,42 @@ testDatabase(
 );
 
 testDatabase(
+  "keeps MySQL native read inputs stable across result projection",
+  mysql8Layer,
+  Effect.gen(function* testMySqlReadInputs() {
+    const sql = yield* SqlClient.SqlClient;
+
+    const type = defineSqlType({
+      mysql: {
+        name: "char",
+        castTarget: sql`CHAR`,
+        read: (column) => sql`COALESCE(${column}, 'unexpected')`,
+      },
+    });
+
+    const entries = Table.fromSchema(
+      "native_read_inputs",
+      Schema.Struct({ id: Schema.Int })
+    );
+
+    yield* sql`CREATE TEMPORARY TABLE native_read_inputs (id INT PRIMARY KEY)`;
+    yield* sql`INSERT INTO native_read_inputs VALUES (1), (2), (3), (4), (5), (6), (7), (8)`;
+
+    const value = sql`IF(RAND(1) < 0.5, 'value', NULL)`;
+
+    const expected = yield* sql<{
+      value: string | null;
+    }>`SELECT ${value} AS value FROM native_read_inputs ORDER BY id`;
+
+    const query = from(entries)
+      .select({ value: cast(value, type, Schema.String) })
+      .orderBy(entries.c.id);
+
+    expect(yield* query).toEqual(expected);
+  })
+);
+
+testDatabase(
   "PostgreSQL preserves numeric modifiers and schema-qualified domains and enum arrays",
   postgresLayer,
   Effect.scoped(
@@ -596,4 +635,77 @@ testDatabase(
       ]);
     })
   )
+);
+
+testDatabase(
+  "uses PostgreSQL JSONB helpers with a native JSONB column",
+  postgresLayer,
+  Effect.gen(function* testNativeJsonb() {
+    const sql = yield* SqlClient.SqlClient;
+
+    const type = defineSqlType({
+      pg: {
+        name: "jsonb",
+        operators: { "->": ["text"], "->>": ["text"], "?": ["text"], "@>": [] },
+      },
+    });
+
+    const entries = Table.fromSchema(
+      "native_jsonb_helpers",
+      Schema.Struct({ data: Schema.Json }),
+      { columns: { data: { nativeType: type } } }
+    );
+
+    yield* sql`CREATE TEMP TABLE native_jsonb_helpers (data jsonb)`;
+    yield* sql`INSERT INTO native_jsonb_helpers VALUES ('{"name": "sample", "count": 2}')`;
+    const { data } = entries.c;
+
+    const results = yield* Effect.result(
+      Effect.suspend(() =>
+        from(entries).select({
+          contains: jsonbContains(data, { count: 2 }),
+          count: jsonbGet(data, "count", Schema.Int),
+          key: jsonbHasKey(data, "name"),
+          name: jsonbText(data, "name"),
+        })
+      )
+    );
+
+    expect(results).toEqual(
+      Result.succeed([{ contains: true, count: 2, key: true, name: "sample" }])
+    );
+  })
+);
+
+testDatabase(
+  "reads computed native values returned by MariaDB INSERT",
+  mariadbLayer,
+  Effect.gen(function* testMariaDbReaders() {
+    const sql = yield* SqlClient.SqlClient;
+
+    const type = defineSqlType({
+      mysql: {
+        name: "char",
+        castTarget: sql`CHAR`,
+        read: (column) =>
+          sql`COALESCE(CONCAT(UPPER(${column}), '!'), 'unexpected')`,
+      },
+    });
+
+    const entries = Table.fromSchema(
+      "native_return",
+      Schema.Struct({ value: Schema.NullOr(Schema.String) })
+    );
+
+    yield* sql`CREATE TEMPORARY TABLE native_return (value TEXT)`;
+
+    const results = yield* Effect.result(
+      mariadb
+        .insertInto(entries)
+        .values([{ value: "a" }, { value: null }])
+        .returning({ value: cast(entries.c.value, type, Schema.String) })
+    );
+
+    expect(results).toEqual(Result.succeed([{ value: "A!" }, { value: null }]));
+  })
 );

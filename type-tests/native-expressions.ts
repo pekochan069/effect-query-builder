@@ -5,7 +5,9 @@ import {
   defineSqlType,
   eq,
   from,
+  inArray,
   isNull,
+  notInArray,
   select,
   sqlOperator,
   Table,
@@ -71,12 +73,44 @@ const numeric = defineSqlType({
 const castValue = cast("1", numeric, Schema.Int);
 const portableCast = select({ value: castValue });
 const base = Table.fromSchema("base", Schema.Struct({ id: Schema.Int }));
+const included = inArray<typeof base.c.id, number>(base.c.id, [1]);
+const excluded = notInArray<typeof base.c.id, number>(base.c.id, [2]);
+export const legacyMembership = from(base).where(included).where(excluded);
 const castPredicate = from(base).where(isNull(castValue));
 const castSource = from(portableCast.as("casted"));
+
+const absentPg = defineSqlType({
+  pg: undefined,
+  sqlite: { name: "INTEGER", operators: { "+": [] } },
+});
+
+const local = Table.fromSchema("local", Schema.Struct({ id: Schema.Int }), {
+  columns: { id: { nativeType: absentPg, sqlType: { pg: "INTEGER" } } },
+});
+
+const absentSqlite = defineSqlType({
+  pg: { name: "INTEGER" },
+  sqlite: undefined,
+});
 
 type Check<T extends true> = T;
 
 export type NativeExpressionChecks = [
+  Check<Types.Equals<Parameters<typeof bind<typeof local.c.id>>[2], "sqlite">>,
+  Check<
+    Types.Equals<
+      Parameters<
+        typeof sqlOperator<
+          "+",
+          typeof local.c.id,
+          typeof local.c.id,
+          typeof Schema.Int,
+          typeof absentSqlite
+        >
+      >[2],
+      never
+    >
+  >,
   Check<Types.Equals<Parameters<typeof compatible.compile>[0], "pg">>,
   Check<Types.Equals<Parameters<typeof cte.compile>[0], "pg">>,
   Check<Types.Equals<Parameters<typeof sqlite.from<typeof source>>[0], never>>,

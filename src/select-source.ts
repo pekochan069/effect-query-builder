@@ -87,10 +87,14 @@ export type ScalarNativeType<
   Key extends ScalarKey<P>,
 > = ExpressionNativeType<ScalarFields<P>[Key]>;
 
+type DescriptorReader<Descriptor> = Descriptor extends unknown
+  ? "read" extends keyof Descriptor
+    ? NonNullable<Descriptor["read"]>
+    : never
+  : never;
+
 type HasReadHook<Declaration> = Declaration extends unknown
-  ? [
-      Extract<Declaration[keyof Declaration], { readonly read: unknown }>,
-    ] extends [never]
+  ? [DescriptorReader<Declaration[keyof Declaration]>] extends [never]
     ? false
     : true
   : never;
@@ -156,7 +160,6 @@ export interface DerivedSource<
   NonScalarKeys extends string = string,
 > extends DialectSource<Dialect> {
   readonly [DerivedTypeId]: DerivedDefinition & {
-    readonly dialect?: Dialect;
     readonly nonScalarKeys?: NonScalarKeys;
   };
   readonly name: Name;

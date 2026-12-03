@@ -20,6 +20,7 @@ import {
   sqlDialects,
 } from "./sql-type.ts";
 import type {
+  DeclaredSqlTypeDialects,
   SqlTypeDeclaration,
   SqlTypeName,
   SqlTypeUsage,
@@ -194,9 +195,9 @@ type ComparisonDialects<Op extends string, L, R> = OperatorDialects<
 >;
 
 type CastDialects<Native extends SqlTypeDeclaration> = {
-  [D in SqlDialect]: Native extends Readonly<
-    Record<D, { readonly castTarget: Statement.Fragment }>
-  >
+  [D in SqlDialect]: [Native] extends [
+    Readonly<Record<D, { readonly castTarget: Statement.Fragment }>>,
+  ]
     ? D
     : never;
 }[SqlDialect];
@@ -529,12 +530,6 @@ export const lte = comparison("<=");
 
 type CastInput = Operand | Statement.Fragment;
 
-const castTargets = (declaration: SqlTypeDeclaration) => ({
-  pg: declaration.pg?.castTarget,
-  sqlite: declaration.sqlite?.castTarget,
-  mysql: declaration.mysql?.castTarget,
-});
-
 /** Cast a value to a dialect-specific SQL type and decode it with the supplied Schema. */
 export function cast<
   const Input extends CastInput,
@@ -561,11 +556,12 @@ export function cast(
   schema: Schema.Constraint
 ) {
   const declaration = defineSqlType(type);
-  const targets = castTargets(declaration);
 
   const native = nativeResultType(
     declaration,
-    sqlDialects.filter((d) => targets[d] !== undefined)
+    sqlDialects.filter(
+      (dialect) => declaration[dialect]?.castTarget !== undefined
+    )
   );
 
   const operand = expressionInput(input)
@@ -574,7 +570,7 @@ export function cast(
 
   return makeExpression(
     mayBeNull(input) ? sqlNullOr(schema) : schema,
-    { kind: "cast", operand, targets, native },
+    { kind: "cast", operand, native },
     referencesOf([input])
   );
 }
@@ -603,14 +599,14 @@ export function sqlOperator<
   right: R &
     CheckDialect<
       NativeOperatorDialects<NoInfer<Op>, NoInfer<L>, NoInfer<R>> &
-        NoInfer<keyof Native & SqlDialect>
+        DeclaredSqlTypeDialects<NoInfer<Native>>
     >,
   schema: S,
   result: Native
 ): Expression<
   NullableSchema<S, L | R>,
   InputReferences<L | R>,
-  NativeOperatorDialects<Op, L, R> & keyof Native & SqlDialect,
+  NativeOperatorDialects<Op, L, R> & DeclaredSqlTypeDialects<Native>,
   EncodedSqlValue<S>,
   Native
 > &
@@ -661,7 +657,8 @@ type NativeColumn = Column & { readonly nativeType: SqlTypeDeclaration };
 /** Encode a native column's application value and prepare a typed SQL parameter. */
 export function bind<
   C extends NativeColumn,
-  const D extends keyof C["nativeType"] & SqlDialect,
+  const D extends DeclaredSqlTypeDialects<C["nativeType"]> =
+    DeclaredSqlTypeDialects<C["nativeType"]>,
 >(
   column: C,
   input: C["schema"]["Type"],
@@ -704,7 +701,7 @@ export function bind(
       column.schema,
       descriptor.castTarget === undefined
         ? { ...operand, native }
-        : { kind: "cast", operand, targets: castTargets(declaration), native },
+        : { kind: "cast", operand, native },
       []
     );
   });
@@ -910,20 +907,31 @@ type BetweenDialects<Input, Lower, Upper> = ComparisonDialects<
 > &
   ComparisonDialects<"<=", Input, Upper>;
 
-const inList =
-  (negate: boolean) =>
-  <Input extends ScalarExpression, const Items extends readonly Operand[]>(
+type Membership<Input, Item> = Expression<
+  NullableSchema<typeof booleanSchema, Input | Item>,
+  InputReferences<Input | Item>,
+  ComparisonDialects<"=", Input, Item>
+> &
+  DialectSensitive<NeedsDialectSensitivity<Input | Item>>;
+
+const inList = (negate: boolean) => {
+  function membership<
+    Input extends ScalarExpression,
+    const Items extends readonly Operand[],
+  >(
     operand: Input,
     values: Items &
       CheckDialect<
         ComparisonDialects<"=", NoInfer<Input>, NoInfer<Items>[number]>
       >
-  ) =>
-    nullPropagating<
-      typeof booleanSchema,
-      readonly [Input, ...Items[number][]],
-      ComparisonDialects<"=", Input, Items[number]>
-    >(
+  ): Membership<Input, Items[number]>;
+  function membership<Input extends ScalarExpression, Item extends Operand>(
+    operand: Input,
+    values: readonly Item[] &
+      CheckDialect<ComparisonDialects<"=", NoInfer<Input>, NoInfer<Item>>>
+  ): Membership<Input, Item>;
+  function membership(operand: ScalarExpression, values: readonly Operand[]) {
+    return nullPropagating(
       booleanSchema,
       {
         kind: "in",
@@ -933,6 +941,10 @@ const inList =
       },
       [operand, ...values]
     );
+  }
+
+  return membership;
+};
 
 export const inArray = inList(false);
 export const notInArray = inList(true);
@@ -1064,7 +1076,8 @@ const extremum = (name: "MIN" | "MAX") => {
     ReturnType<typeof sqlNullOr<Input["schema"]>>,
     InputReferences<Input>,
     ExpressionDialect<Input>,
-    SqlValue<Input> | null
+    SqlValue<Input> | null,
+    ExpressionNativeType<Input>
   > &
     DialectSensitive<NeedsDialectSensitivity<Input>>;
   function aggregate(operand: ScalarExpression) {
@@ -1072,9 +1085,11 @@ const extremum = (name: "MIN" | "MAX") => {
       ? columnResultSchemas.get(operand)
       : undefined;
 
+    const node = toExpressionNode(operand);
+
     return composeExpression(
       sqlNullOr(resultSchema ?? operand.schema),
-      { kind: "aggregate", name, operand: toExpressionNode(operand) },
+      { kind: "aggregate", name, operand: node, native: node.native },
       [operand]
     );
   }

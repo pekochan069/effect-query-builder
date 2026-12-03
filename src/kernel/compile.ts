@@ -24,6 +24,7 @@ import { UnsupportedDialectClauseError } from "./errors.ts";
 import {
   allowsDialectSpecificSyntax,
   allowsPgRowLock,
+  castLayout,
   emptyMembershipPredicate,
   normalizeFirstRowLimit,
   isValidSqlIdentifier,
@@ -79,9 +80,11 @@ const joinSql = {
   right: "RIGHT JOIN",
 } satisfies Record<Join["kind"], string>;
 
-const pgOperators = new Set<
+const pgJsonOperators = new Set<
   Extract<Expression, { kind: "binary" }>["operator"]
->(["ILIKE", "->", "->>", "@>", "?"]);
+>(["->", "->>", "@>", "?"]);
+
+const castParts = castLayout();
 
 const operatorSymbol = /^[!#%&*+/<=>?@^`|~-]+$/u;
 const unsafeOperator = /--|\/\*|\*\//u;
@@ -190,7 +193,7 @@ const jsonObjects = {
 class Compiler<Raw> {
   readonly #dialect: SqlDialect | undefined;
   readonly #profile: DialectProfile | undefined;
-  readonly #write: WriteToken<Raw>;
+  #write: WriteToken<Raw>;
   readonly #applyNativeRead?: ApplyNativeRead<Raw>;
   #qualifier?: ColumnQualifier;
   #updatingConflict?: "doUpdate" | "duplicateKeyUpdate";
@@ -385,19 +388,18 @@ class Compiler<Raw> {
   }
 
   #binary(expression: Extract<Expression<Raw>, { kind: "binary" }>) {
-    if (pgOperators.has(expression.operator)) {
-      this.#requireDialect(expression.operator, "pg");
+    const { operator, left, right } = expression;
+    const jsonOperator = pgJsonOperators.has(operator);
+
+    if (jsonOperator || operator === "ILIKE") {
+      this.#requireDialect(operator, "pg");
     }
 
-    if (expression.operator !== "AND" && expression.operator !== "OR") {
-      this.#nativeOperator(
-        expression.operator,
-        expression.left,
-        expression.right
-      );
+    if (!(jsonOperator || operator === "AND" || operator === "OR")) {
+      this.#nativeOperator(operator, left, right);
     }
 
-    this.#infix(expression.operator, expression.left, expression.right);
+    this.#infix(operator, left, right);
   }
 
   #nativeOperator(
@@ -435,11 +437,23 @@ class Compiler<Raw> {
   }
 
   #cast(operand: Expression<Raw>, target: Raw) {
-    this.#text("CAST(");
-    this.#expression(operand);
-    this.#text(" AS ");
-    this.#write({ kind: "raw", value: target });
-    this.#text(")");
+    for (const part of castParts) {
+      switch (part) {
+        case "operand": {
+          this.#expression(operand);
+          break;
+        }
+
+        case "target": {
+          this.#write({ kind: "raw", value: target });
+          break;
+        }
+
+        default: {
+          this.#text(part);
+        }
+      }
+    }
   }
 
   #column(expression: ColumnExpression<Raw>, write = this.#write) {
@@ -507,7 +521,7 @@ class Compiler<Raw> {
       const target =
         this.#dialect === undefined
           ? undefined
-          : expression.targets[this.#dialect];
+          : expression.native.declaration[this.#dialect]?.castTarget;
 
       if (target === undefined) {
         throw new UnsupportedDialectClauseError(
@@ -761,15 +775,26 @@ class Compiler<Raw> {
     return descriptor?.read?.bind(descriptor);
   }
 
-  #readColumn(column: ColumnExpression<Raw>, read: NativeReader) {
+  #captureExpression(expression: Expression<Raw>) {
+    const write = this.#write;
+    const tokens: CompilerToken<Raw>[] = [];
+    this.#write = (token) => {
+      tokens.push(token);
+    };
+
+    try {
+      this.#expression(expression);
+    } finally {
+      this.#write = write;
+    }
+
+    return tokens;
+  }
+
+  #readValue(tokens: readonly CompilerToken<Raw>[], read: NativeReader) {
     if (this.#applyNativeRead === undefined) {
       throw new TypeError("Native SQL read hooks require a fragment compiler");
     }
-
-    const tokens: CompilerToken<Raw>[] = [];
-    this.#column(column, (token) => {
-      tokens.push(token);
-    });
 
     this.#text("CASE WHEN ");
 
@@ -783,6 +808,14 @@ class Compiler<Raw> {
     this.#text(" THEN NULL ELSE (");
     this.#write({ kind: "raw", value: this.#applyNativeRead(read, tokens) });
     this.#text(") END");
+  }
+
+  #readColumn(column: ColumnExpression<Raw>, read: NativeReader) {
+    const tokens: CompilerToken<Raw>[] = [];
+    this.#column(column, (token) => {
+      tokens.push(token);
+    });
+    this.#readValue(tokens, read);
   }
 
   #readExpression(expression: Expression<Raw>) {
@@ -800,6 +833,12 @@ class Compiler<Raw> {
       return;
     }
 
+    if (this.#profile === "mariadb") {
+      this.#readValue(this.#captureExpression(expression), read);
+
+      return;
+    }
+
     const table = "__eqb_read";
     const name = "value";
     this.#text("(SELECT ");
@@ -809,6 +848,11 @@ class Compiler<Raw> {
     this.#text(" FROM (SELECT ");
     this.#expression(expression);
     this.#alias(name);
+
+    if (this.#dialect === "sqlite") {
+      this.#text(`${offsetOnlyLimit("sqlite")} OFFSET 0`);
+    }
+
     this.#text(")");
     this.#alias(table);
     this.#text(")");
@@ -983,6 +1027,27 @@ class Compiler<Raw> {
     this.#text(")");
   }
 
+  #resultSubquery(query: SelectStatement<Raw>, readsNative: boolean) {
+    const dialect = this.#dialect;
+
+    if (!readsNative || (dialect !== "sqlite" && dialect !== "mysql")) {
+      this.#subquery(query);
+
+      return;
+    }
+
+    if ((query.sets?.length ?? 0) === 0) {
+      this.#subquery({ ...query, offset: query.offset ?? 0 });
+
+      return;
+    }
+
+    this.#text("(SELECT * FROM ");
+    this.#subquery(query);
+    this.#alias("__eqb_raw");
+    this.#text(`${offsetOnlyLimit(dialect)} OFFSET 0)`);
+  }
+
   #jsonObject(columns: JsonSubquery<Raw>["columns"]) {
     if (this.#dialect === "pg" && columns.length > 50) {
       this.#text("(");
@@ -1043,6 +1108,10 @@ class Compiler<Raw> {
   #jsonSubquery({ cardinality, columns, query }: JsonSubquery<Raw>) {
     this.#requireDialect("Nested JSON projection", "pg", "sqlite", "mysql");
 
+    const readsNative = columns.some(
+      ({ native }) => this.#nativeReader(native) !== undefined
+    );
+
     if (cardinality === "one") {
       const compound = (query.sets?.length ?? 0) > 0;
       const limit = firstRowLimit(query.limit);
@@ -1050,7 +1119,7 @@ class Compiler<Raw> {
       this.#text("(SELECT ");
       this.#jsonObject(columns);
       this.#text(" FROM ");
-      this.#subquery(compound ? query : { ...query, limit });
+      this.#resultSubquery(compound ? query : { ...query, limit }, readsNative);
       this.#alias(nestedAlias);
 
       if (compound) {
@@ -1092,7 +1161,7 @@ class Compiler<Raw> {
     }
 
     this.#text(" FROM ");
-    this.#subquery(input);
+    this.#resultSubquery(input, readsNative);
     this.#alias(nestedAlias);
 
     if (orderBy !== undefined) {
@@ -1251,7 +1320,7 @@ class Compiler<Raw> {
       true
     );
     this.#text(" FROM ");
-    this.#subquery(input);
+    this.#resultSubquery(input, true);
     this.#alias(table);
 
     if (orderBy !== undefined) {

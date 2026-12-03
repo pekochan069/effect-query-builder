@@ -278,7 +278,33 @@ type ColumnSetting<Options, Key extends string | number> = Options extends {
     : undefined
   : undefined;
 
-type ColumnOptionsCheck<Fields, Options> = Options extends {
+type EncodedField<Fields, Key extends PropertyKey> = Fields extends unknown
+  ? OptionValue<
+      SettingsByColumnKey<Fields>,
+      `${Extract<Key, string | number>}`
+    > extends infer Field
+    ? Field extends Schema.Constraint
+      ? Field["Encoded"]
+      : never
+    : never
+  : never;
+
+type IncompatibleBinding<Bind, Encoded> = Bind extends (
+  value: infer Input
+) => infer _Output
+  ? [Exclude<Encoded, null>] extends [Input]
+    ? never
+    : true
+  : never;
+
+type IncompatibleNativeBinding<Setting, Encoded> = {
+  [D in SqlDialect]: IncompatibleBinding<
+    OptionValue<OptionValue<OptionValue<Setting, "nativeType">, D>, "bind">,
+    Encoded
+  >;
+}[SqlDialect];
+
+type ColumnOptionsCheck<Fields, Options, Encodings = Fields> = Options extends {
   readonly columns: infer Settings;
 }
   ? string extends keyof Settings
@@ -286,9 +312,12 @@ type ColumnOptionsCheck<Fields, Options> = Options extends {
     :
           | Exclude<keyof Settings, KeyOf<Fields> | ColumnKey<Fields>>
           | {
-              [Key in keyof Settings]-?: ConflictingSqlTypeDialects<
-                Settings[Key]
-              >;
+              [Key in keyof Settings]-?:
+                | ConflictingSqlTypeDialects<Settings[Key]>
+                | IncompatibleNativeBinding<
+                    Settings[Key],
+                    EncodedField<Encodings, Key>
+                  >;
             }[keyof Settings] extends never
       ? unknown
       : never
@@ -424,6 +453,11 @@ type ModelTableFields<M extends ModelInput> = ModelColumns<
   ModelVariant<"insert", M>,
   ModelVariant<"update", M>
 >;
+
+type ModelVariantFields<M extends ModelInput> =
+  | ModelSelect<M>["fields"]
+  | ModelVariant<"insert", M>["fields"]
+  | ModelVariant<"update", M>["fields"];
 
 function resolveName<const Name extends TableName>(
   name: Name
@@ -1083,7 +1117,12 @@ const tableFactory = (naming?: ColumnNaming) => {
   >(
     name: Name,
     model: M,
-    options: Options & ColumnOptionsCheck<ModelTableFields<M>, NoInfer<Options>>
+    options: Options &
+      ColumnOptionsCheck<
+        ModelTableFields<M>,
+        NoInfer<Options>,
+        ModelVariantFields<M>
+      >
   ): ModelTable<Name, M, Options>;
 
   function fromModel<
@@ -1097,7 +1136,12 @@ const tableFactory = (naming?: ColumnNaming) => {
   >(
     name: Name,
     model: M,
-    options: Options & ColumnOptionsCheck<ModelTableFields<M>, NoInfer<Options>>
+    options: Options &
+      ColumnOptionsCheck<
+        ModelTableFields<M>,
+        NoInfer<Options>,
+        ModelVariantFields<M>
+      >
   ): ModelTable<Name, M, Options>;
 
   function fromModel<const Name extends TableName, M extends ModelInput>(

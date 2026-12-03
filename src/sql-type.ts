@@ -30,6 +30,7 @@ export interface SqlTypeDescriptor<Raw = Statement.Fragment> {
   readonly ddl?: string;
   readonly castTarget?: Raw;
   readonly bind?: SqlTypeBinding["bind"];
+  /** Transform a SQL result before decoding. The MariaDB NULL guard can evaluate computed RETURNING inputs twice. */
   readonly read?: (column: Statement.Fragment) => Statement.Fragment;
   /** Native infix operators and additional right operand type names they accept. */
   readonly operators?: Readonly<Record<string, readonly SqlTypeName[]>>;
@@ -38,6 +39,16 @@ export interface SqlTypeDescriptor<Raw = Statement.Fragment> {
 export type SqlTypeDeclaration<Raw = Statement.Fragment> = Readonly<
   Partial<Record<SqlDialect, SqlTypeDescriptor<Raw>>>
 >;
+
+export type DeclaredSqlTypeDialects<Native extends SqlTypeDeclaration> =
+  keyof Native &
+    {
+      [D in SqlDialect]: [Native] extends [
+        Readonly<Record<D, SqlTypeDescriptor>>,
+      ]
+        ? D
+        : never;
+    }[SqlDialect];
 
 type FrozenNames<Names extends readonly SqlTypeName[]> = {
   readonly [Index in keyof Names]: Readonly<Names[Index]>;

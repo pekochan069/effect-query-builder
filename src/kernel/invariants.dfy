@@ -102,6 +102,16 @@ lemma projectionAlias_ensures(index: int)
   }
 }
 
+function castLayout(): seq<string>
+{
+  ["CAST(", "operand", " AS ", "target", ")"]
+}
+
+lemma castLayout_ensures()
+  ensures (castLayout() == ["CAST(", "operand", " AS ", "target", ")"])
+{
+}
+
 function supportsClause(dialect: string, clause: string): bool
 {
   if ((clause == "insertReturning") || (clause == "deleteReturning")) then
@@ -392,13 +402,15 @@ method RenderCastTokens(
 ) returns (res: RenderedTokens)
   ensures res.params == BindValues(before) + BindValues(operand) + BindValues(target) + BindValues(after)
   ensures res.sql == RenderSql(
-    before + [text("CAST(")] + operand + [text(" AS ")] + target + [text(")")] + after,
+    before + [text(castLayout()[0])] + operand + [text(castLayout()[2])] + target + [text(castLayout()[4])] + after,
     numbered
   )
 {
+  castLayout_ensures();
+  var layout := castLayout();
   CastPreservesBindOrder(before, operand, target, after);
   res := renderTokens(
-    before + [text("CAST(")] + operand + [text(" AS ")] + target + [text(")")] + after,
+    before + [text(layout[0])] + operand + [text(layout[2])] + target + [text(layout[4])] + after,
     numbered
   );
 }

@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
 import { Effect, Exit, Result, Schema } from "effect";
@@ -6,6 +7,7 @@ import { SqlClient, SqlResolver, Statement } from "effect/sql";
 
 import {
   bind,
+  cast,
   deleteFrom,
   defineSqlType,
   eq,
@@ -14,6 +16,8 @@ import {
   from,
   insertInto,
   jsonObject,
+  max,
+  min,
   multiset,
   select,
   Table,
@@ -242,4 +246,142 @@ test("requires matching native SQL identities across set operands", () => {
   expect(() => prefixes.union(addresses).compile("pg")).toThrow(
     "Set operation operands must have matching native SQL types on pg"
   );
+});
+
+testDatabase(
+  "decodes native maxima and minima with the operand read hook",
+  sqliteLayer,
+  Effect.gen(function* testExtremaReaders() {
+    const sql = yield* SqlClient.SqlClient;
+
+    const value = defineSqlType({
+      sqlite: {
+        name: "INTEGER",
+        read: (column) => sql`CAST(${column} AS TEXT)`,
+      },
+    });
+
+    const measurements = Table.fromSchema(
+      "measurements",
+      Schema.Struct({ value: Schema.NumberFromString }),
+      { columns: { value: { nativeType: value } } }
+    );
+
+    yield* sql`CREATE TABLE measurements (value INTEGER)`;
+    yield* sql`INSERT INTO measurements VALUES (20), (3)`;
+
+    const values = yield* Effect.result(
+      from(measurements).select({
+        min: min(measurements.c.value),
+        max: max(measurements.c.value),
+      })
+    );
+
+    expect(values).toEqual(Result.succeed([{ min: 3, max: 20 }]));
+  })
+);
+
+testDatabase(
+  "keeps native INSERT SELECT values raw until computed RETURNING",
+  sqliteLayer,
+  Effect.gen(function* testCopyProjection() {
+    const sql = yield* SqlClient.SqlClient;
+
+    const value = defineSqlType({
+      sqlite: {
+        name: "TEXT",
+        castTarget: literal("TEXT"),
+        read: (column) => sql`UPPER(${column}) || '!'`,
+      },
+    });
+
+    const schema = Schema.Struct({ value: Schema.NullOr(Schema.String) });
+    const options = { columns: { value: { nativeType: value } } };
+    const source = Table.fromSchema("sample", schema, options);
+    const target = Table.fromSchema("copied", schema, options);
+
+    yield* sql`CREATE TABLE sample (value TEXT)`;
+    yield* sql`CREATE TABLE copied (value TEXT)`;
+    yield* sql`INSERT INTO sample VALUES ('a'), (NULL)`;
+
+    expect(
+      yield* insertInto(target)
+        .fromSelect(from(source))
+        .returning({
+          value: cast(target.c.value, value, Schema.String),
+        })
+    ).toEqual([{ value: "A!" }, { value: null }]);
+    expect(yield* sql`SELECT value FROM copied ORDER BY rowid`).toEqual([
+      { value: "a" },
+      { value: null },
+    ]);
+  })
+);
+
+test("evaluates SQLite native read inputs once across result boundaries", () => {
+  using db = new Database(":memory:");
+
+  let calls = 0;
+  db.function("next_value", {}, () => {
+    calls += 1;
+
+    return calls % 2 === 1 ? "value" : null;
+  });
+  db.run("CREATE TABLE records (id INTEGER)");
+  db.run("INSERT INTO records VALUES (1), (2), (3), (4)");
+
+  const type = defineSqlType({
+    sqlite: {
+      name: "TEXT",
+      castTarget: literal("TEXT"),
+      read: (column) =>
+        Statement.fragment([
+          Statement.literal("COALESCE("),
+          ...column.segments,
+          Statement.literal(", 'unexpected')"),
+        ]),
+    },
+  });
+
+  const records = Table.fromSchema(
+    "records",
+    Schema.Struct({ id: Schema.Int })
+  );
+
+  const { id } = records.c;
+  const rawValue = cast(literal("next_value()"), type, Schema.String);
+  const values = from(records).select({ id, value: rawValue });
+  const ordered = values.orderBy(id);
+  const derived = values.as("derived");
+  const nested = select({ child: multiset(values) });
+
+  const expected = [
+    [1, "value"],
+    [2, null],
+    [3, "value"],
+    [4, null],
+  ];
+
+  const terminalQueries = [ordered, from(derived).orderBy(derived.c.id)];
+
+  for (const query of terminalQueries) {
+    calls = 0;
+    const { sql } = query.compile("sqlite");
+    expect(db.query(sql).values()).toEqual(expected);
+    expect(calls).toBe(4);
+  }
+
+  calls = 0;
+  const { sql } = nested.compile("sqlite");
+  const rows = db.query(sql).values();
+  expect(rows).toHaveLength(1);
+
+  const decode = Schema.decodeUnknownSync(
+    Schema.fromJsonString(
+      Schema.Array(Schema.Record(Schema.String, Schema.Unknown))
+    )
+  );
+
+  expect(decode(rows[0]?.[0]).map(Object.values)).toEqual(expected);
+  expect(calls).toBe(4);
 });

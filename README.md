@@ -149,6 +149,8 @@ Use the same table definition with `createTable` in your migration after creatin
 
 Writes use the field's Schema encoder and native bind hook. `bind(column, value, dialect)` performs that preparation for a comparison, so SELECT compilation can remain synchronous. The read hook runs on result values in SELECT, `RETURNING`, `jsonObject`, and `multiset`. Intermediate joins and set operations use the physical values. Cast set operands to a common SQL type when their native identities differ. Use an explicit dialect when compiling a fragment that applies a read hook.
 
+MariaDB can reevaluate a computed `RETURNING` expression while checking for `NULL` before applying its read hook.
+
 To use binary transport for a custom PostgreSQL type, query its OID and array OID and register the codec with the driver's client-local registry before opening the query connection. The live examples show a schema-qualified composite, binary scalar and array transport, and pgvector. [Native SQL type integration examples](tests/native-sql-types.integration.test.ts)
 
 ## Nested relations
