@@ -605,19 +605,25 @@ export const alignSetProjection: (
 
   const source = "__eqb_set_operand";
 
-  const rightAliases = new Map(
-    leftColumns.map(({ alias }, index) => [alias, rightColumns[index]?.alias])
+  const rightProjections = new Map(
+    leftColumns.map(({ alias }, index) => [alias, rightColumns[index]])
   );
 
   const reproject = ({ alias }: ProjectionColumn) => {
     const forValue = leftMarkers.get(alias);
-    const name = forValue ?? rightAliases.get(alias);
+    const projection = rightProjections.get(alias);
+    const name = forValue ?? projection?.alias;
 
     if (name === undefined) {
       throw incompatibleLayout();
     }
 
-    const column = { kind: "column", name, table: source } as const;
+    const column = {
+      kind: "column",
+      name,
+      native: projection?.expression.native,
+      table: source,
+    } as const;
 
     return {
       alias,

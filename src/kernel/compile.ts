@@ -1,9 +1,11 @@
 import {
   bindSqlType,
   nativeDialects,
+  sameNativeSqlType,
   sqlDialects,
   supportsNativeOperator,
 } from "../sql-type.ts";
+import type { SqlTypeDescriptor, SqlTypeUsage } from "../sql-type.ts";
 import type {
   DeleteStatement,
   Expression,
@@ -45,10 +47,21 @@ type WriteStatement<Raw = never> = Extract<
 
 type ConditionalClause = "fullJoin" | `${WriteStatement["kind"]}Returning`;
 
-type CompilerToken<Raw> =
+export type CompilerToken<Raw> =
   | SqlToken
   | { readonly kind: "identifier"; readonly name: string }
   | { readonly kind: "raw"; readonly value: Raw };
+
+type WriteToken<Raw> = (token: CompilerToken<Raw>) => void;
+
+type NativeReader = NonNullable<SqlTypeDescriptor["read"]>;
+
+type ApplyNativeRead<Raw> = (
+  read: NativeReader,
+  column: readonly CompilerToken<Raw>[]
+) => Raw;
+
+type ColumnExpression<Raw> = Extract<Expression<Raw>, { kind: "column" }>;
 
 type JsonSubquery<Raw> = Extract<Expression<Raw>, { kind: "jsonSubquery" }>;
 
@@ -85,7 +98,11 @@ export const firstRowLimit = (limit: number | undefined) =>
     limit !== undefined && Number.isSafeInteger(limit)
   );
 
-const mysqlNestedOrder = <Raw>(query: SelectStatement<Raw>) => {
+const projectOrder = <Raw>(
+  query: SelectStatement<Raw>,
+  prefix: string,
+  strictDistinct: boolean
+) => {
   const orderBy = (query.sets?.length ?? 0) > 0 ? undefined : query.orderBy;
 
   if (orderBy === undefined) {
@@ -96,34 +113,51 @@ const mysqlNestedOrder = <Raw>(query: SelectStatement<Raw>) => {
 
   const projections: [Projection<Raw>, ...Projection<Raw>[]] = [first, ...rest];
 
-  const order = orderBy.map(({ direction, expression }, index) => {
+  const aliases = new Set(query.projections.map(({ alias }) => alias));
+  const order: { alias: string; direction: "asc" | "desc" }[] = [];
+
+  for (const [index, { direction, expression }] of orderBy.entries()) {
     const projected = projections.find((projection) => {
       const candidate = projection.expression;
 
       return (
         candidate === expression ||
-        (candidate.kind === "column" &&
-          expression.kind === "column" &&
-          candidate.name === expression.name &&
-          candidate.table === expression.table)
+        (expression.kind === "column" &&
+          ((candidate.kind === "column" &&
+            candidate.name === expression.name &&
+            candidate.table === expression.table) ||
+            (expression.table === undefined &&
+              projection.alias === expression.name)))
       );
     });
 
     if (projected?.alias !== undefined) {
-      return { alias: projected.alias, direction };
+      order.push({ alias: projected.alias, direction });
+      continue;
     }
 
     if (query.distinct === true) {
-      throw new UnsupportedDialectClauseError(
-        "An ordered MySQL multiset with DISTINCT requires projected ORDER BY expressions"
-      );
+      if (strictDistinct) {
+        throw new UnsupportedDialectClauseError(
+          "An ordered MySQL multiset with DISTINCT requires projected ORDER BY expressions"
+        );
+      }
+
+      return { orderBy: undefined, query };
     }
 
-    const alias = `__eqb_nested_order_${index}`;
-    projections.push({ alias, expression });
+    let alias: string;
+    let nextIndex = index;
 
-    return { alias, direction };
-  });
+    do {
+      alias = `${prefix}${nextIndex}`;
+      nextIndex += 1;
+    } while (aliases.has(alias));
+
+    aliases.add(alias);
+    projections.push({ alias, expression });
+    order.push({ alias, direction });
+  }
 
   const sort = ({ alias, direction }: (typeof order)[number]) => ({
     direction,
@@ -156,15 +190,18 @@ const jsonObjects = {
 class Compiler<Raw> {
   readonly #dialect: SqlDialect | undefined;
   readonly #profile: DialectProfile | undefined;
-  readonly #write: (token: CompilerToken<Raw>) => void;
+  readonly #write: WriteToken<Raw>;
+  readonly #applyNativeRead?: ApplyNativeRead<Raw>;
   #qualifier?: ColumnQualifier;
   #updatingConflict?: "doUpdate" | "duplicateKeyUpdate";
 
   constructor(
     target: CompileTarget | undefined,
-    write: (token: CompilerToken<Raw>) => void
+    write: WriteToken<Raw>,
+    applyNativeRead?: ApplyNativeRead<Raw>
   ) {
     this.#write = write;
+    this.#applyNativeRead = applyNativeRead;
 
     switch (target) {
       case undefined: {
@@ -198,7 +235,7 @@ class Compiler<Raw> {
   compile(statement: Statement<Raw>) {
     switch (statement.kind) {
       case "select": {
-        this.#select(statement);
+        this.#selectResult(statement);
         break;
       }
 
@@ -251,7 +288,7 @@ class Compiler<Raw> {
     }
   }
 
-  #identifier(name: string) {
+  #identifier(name: string, write = this.#write) {
     if (!isValidSqlIdentifier(name)) {
       throw new TypeError(
         "SQL identifiers must be non-empty and contain no NUL"
@@ -265,22 +302,22 @@ class Compiler<Raw> {
         );
       }
 
-      this.#write({ kind: "identifier", name });
+      write({ kind: "identifier", name });
 
       return;
     }
 
     const delimiter = this.#dialect === "mysql" ? "`" : '"';
-    this.#text(quoteWithDoubledDelimiter(name, delimiter));
+    write({ kind: "text", text: quoteWithDoubledDelimiter(name, delimiter) });
   }
 
-  #qualifiedName(name: QualifiedName) {
+  #qualifiedName(name: QualifiedName, write = this.#write) {
     if (name.schema !== undefined) {
-      this.#identifier(name.schema);
-      this.#text(".");
+      this.#identifier(name.schema, write);
+      write({ kind: "text", text: "." });
     }
 
-    this.#identifier(name.name);
+    this.#identifier(name.name, write);
   }
 
   #stringLiteral(value: string) {
@@ -405,7 +442,7 @@ class Compiler<Raw> {
     this.#text(")");
   }
 
-  #column(expression: Extract<Expression<Raw>, { kind: "column" }>) {
+  #column(expression: ColumnExpression<Raw>, write = this.#write) {
     const qualifier = this.#qualifier;
     let schema = expression.table;
 
@@ -415,7 +452,7 @@ class Compiler<Raw> {
       schema = qualifier.to;
     }
 
-    this.#qualifiedName({ name: expression.name, schema });
+    this.#qualifiedName({ name: expression.name, schema }, write);
   }
 
   #expression(expression: Expression<Raw>) {
@@ -703,7 +740,81 @@ class Compiler<Raw> {
     this.#text(")");
   }
 
-  #projections(
+  #nativeReader(native: SqlTypeUsage<Raw> | undefined) {
+    const declaration = native?.declaration;
+
+    if (
+      this.#dialect === undefined &&
+      declaration !== undefined &&
+      Object.values(declaration).some(
+        (descriptor) => descriptor?.read !== undefined
+      )
+    ) {
+      throw new UnsupportedDialectClauseError(
+        "Use toFragment(dialect) to apply a native SQL read hook"
+      );
+    }
+
+    const descriptor =
+      this.#dialect === undefined ? undefined : declaration?.[this.#dialect];
+
+    return descriptor?.read?.bind(descriptor);
+  }
+
+  #readColumn(column: ColumnExpression<Raw>, read: NativeReader) {
+    if (this.#applyNativeRead === undefined) {
+      throw new TypeError("Native SQL read hooks require a fragment compiler");
+    }
+
+    const tokens: CompilerToken<Raw>[] = [];
+    this.#column(column, (token) => {
+      tokens.push(token);
+    });
+
+    this.#text("CASE WHEN ");
+
+    for (const token of tokens) {
+      this.#write(token);
+    }
+
+    this.#text(
+      this.#dialect === "pg" ? " IS NOT DISTINCT FROM NULL" : " IS NULL"
+    );
+    this.#text(" THEN NULL ELSE (");
+    this.#write({ kind: "raw", value: this.#applyNativeRead(read, tokens) });
+    this.#text(") END");
+  }
+
+  #readExpression(expression: Expression<Raw>) {
+    const read = this.#nativeReader(expression.native);
+
+    if (read === undefined) {
+      this.#expression(expression);
+
+      return;
+    }
+
+    if (expression.kind === "column") {
+      this.#readColumn(expression, read);
+
+      return;
+    }
+
+    const table = "__eqb_read";
+    const name = "value";
+    this.#text("(SELECT ");
+    this.#withQualifier(undefined, () => {
+      this.#readColumn({ kind: "column", name, table }, read);
+    });
+    this.#text(" FROM (SELECT ");
+    this.#expression(expression);
+    this.#alias(name);
+    this.#text(")");
+    this.#alias(table);
+    this.#text(")");
+  }
+
+  #nameProjections(
     projections: readonly Projection<Raw>[],
     orderBy?: SelectStatement<Raw>["orderBy"]
   ) {
@@ -726,7 +837,8 @@ class Compiler<Raw> {
     }
 
     let nextIndex = 0;
-    this.#list(projections, (projection) => {
+
+    return projections.map((projection) => {
       let { alias } = projection;
 
       if (alias === undefined) {
@@ -736,10 +848,27 @@ class Compiler<Raw> {
         } while (reserved.has(alias));
       }
 
-      this.#expression(projection.expression);
-      this.#text(" AS ");
-      this.#identifier(alias);
+      return { ...projection, alias };
     });
+  }
+
+  #projections(
+    projections: readonly Projection<Raw>[],
+    orderBy?: SelectStatement<Raw>["orderBy"],
+    applyRead = false
+  ) {
+    this.#list(
+      this.#nameProjections(projections, orderBy),
+      ({ alias, expression }) => {
+        if (applyRead) {
+          this.#readExpression(expression);
+        } else {
+          this.#expression(expression);
+        }
+
+        this.#alias(alias);
+      }
+    );
   }
 
   #relation(relation: Relation<Raw>) {
@@ -878,14 +1007,21 @@ class Compiler<Raw> {
   #jsonObjectFields(columns: readonly JsonSubquery<Raw>["columns"][number][]) {
     const fn = jsonObjects[this.#dialect ?? "sqlite"];
     this.#text(`${fn}(`);
-    this.#list(columns, ({ alias, transport }) => {
+    this.#list(columns, ({ alias, native, transport }) => {
       this.#stringLiteral(alias);
       this.#text(", ");
       const wrap = this.#dialect === "sqlite" && transport === "json";
 
+      const column = {
+        kind: "column",
+        name: alias,
+        native,
+        table: nestedAlias,
+      } as const;
+
       if (transport === "bigint") {
         this.#text("CAST(");
-        this.#column({ kind: "column", name: alias, table: nestedAlias });
+        this.#readExpression(column);
         this.#text(this.#dialect === "mysql" ? " AS CHAR)" : " AS TEXT)");
 
         return;
@@ -895,7 +1031,7 @@ class Compiler<Raw> {
         this.#text("json(");
       }
 
-      this.#column({ kind: "column", name: alias, table: nestedAlias });
+      this.#readExpression(column);
 
       if (wrap) {
         this.#text(")");
@@ -929,7 +1065,7 @@ class Compiler<Raw> {
     const mysql = this.#dialect === "mysql";
 
     const { orderBy, query: input } = mysql
-      ? mysqlNestedOrder(query)
+      ? projectOrder(query, "__eqb_nested_order_", true)
       : { orderBy: undefined, query };
 
     const aggregate = jsonAggregates[this.#dialect ?? "sqlite"];
@@ -1022,6 +1158,31 @@ class Compiler<Raw> {
       this.#requireDialect(`SELECT scoped to ${query.dialect}`, query.dialect);
     }
 
+    const sets = query.sets ?? [];
+
+    const dialects =
+      this.#dialect === undefined ? sqlDialects : [this.#dialect];
+
+    for (const { query: right } of sets) {
+      for (const [index, { expression }] of query.projections.entries()) {
+        const leftNative = expression.native;
+        const rightNative = right.projections[index]?.expression.native;
+
+        for (const dialect of dialects) {
+          if (
+            !sameNativeSqlType(
+              leftNative?.declaration[dialect],
+              rightNative?.declaration[dialect]
+            )
+          ) {
+            throw new UnsupportedDialectClauseError(
+              `Set operation operands must have matching native SQL types on ${dialect}`
+            );
+          }
+        }
+      }
+    }
+
     if (query.with !== undefined) {
       this.#text("WITH ");
       this.#list(query.with, (cte) => {
@@ -1031,8 +1192,6 @@ class Compiler<Raw> {
       });
       this.#text(" ");
     }
-
-    const sets = query.sets ?? [];
 
     for (const _ of sets) {
       this.#text("SELECT * FROM (");
@@ -1046,6 +1205,61 @@ class Compiler<Raw> {
       this.#text(` ${operator} SELECT * FROM `);
       this.#subquery(right);
       this.#alias("__eqb_set_right");
+    }
+  }
+
+  #selectResult(query: SelectStatement<Raw>) {
+    if (
+      !query.projections.some(
+        ({ expression }) => this.#nativeReader(expression.native) !== undefined
+      )
+    ) {
+      this.#select(query);
+
+      return;
+    }
+
+    const [first, ...rest] = this.#nameProjections(
+      query.projections,
+      query.orderBy
+    );
+
+    if (first === undefined) {
+      throw new TypeError("A SELECT requires a projection");
+    }
+
+    const { orderBy, query: input } = projectOrder<Raw>(
+      { ...query, projections: [first, ...rest] },
+      "__eqb_result_order_",
+      false
+    );
+
+    const table = "__eqb_result";
+
+    this.#text("SELECT ");
+    this.#projections(
+      [first, ...rest].map(({ alias, expression }) => ({
+        alias,
+        expression: {
+          kind: "column",
+          name: alias,
+          native: expression.native,
+          table,
+        },
+      })),
+      undefined,
+      true
+    );
+    this.#text(" FROM ");
+    this.#subquery(input);
+    this.#alias(table);
+
+    if (orderBy !== undefined) {
+      this.#text(" ORDER BY ");
+      this.#list(orderBy, ({ alias, direction }) => {
+        this.#column({ kind: "column", name: alias, table });
+        this.#text(direction === "asc" ? " ASC" : " DESC");
+      });
     }
   }
 
@@ -1136,10 +1350,10 @@ class Compiler<Raw> {
 
       if (this.#dialect === "sqlite") {
         this.#withQualifier({ kind: "unqualified" }, () => {
-          this.#projections(returning);
+          this.#projections(returning, undefined, true);
         });
       } else {
-        this.#projections(returning);
+        this.#projections(returning, undefined, true);
       }
     }
   }
@@ -1406,7 +1620,8 @@ export const compile = (target: CompileTarget, statement: Statement) => {
 export const renderStatement = <Raw>(
   dialect: CompileTarget | undefined,
   query: Statement<Raw>,
-  write: (token: CompilerToken<Raw>) => void
+  write: WriteToken<Raw>,
+  applyNativeRead?: ApplyNativeRead<Raw>
 ) => {
-  new Compiler(dialect, write).compile(query);
+  new Compiler(dialect, write, applyNativeRead).compile(query);
 };

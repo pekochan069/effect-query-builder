@@ -2,7 +2,13 @@ import { Predicate, Schema } from "effect";
 import type { Array as Arr, Cause, Effect } from "effect";
 import type { SqlClient, SqlError } from "effect/sql";
 
-import { inArray, isNull, makeExpression, or } from "./expression.ts";
+import {
+  encodedNativeParameter,
+  inArray,
+  isNull,
+  makeExpression,
+  or,
+} from "./expression.ts";
 import type { QueryResolver } from "./select-resolver.ts";
 import { from } from "./select.ts";
 import type { Column, TableSource } from "./table.ts";
@@ -42,7 +48,7 @@ const lookupPredicate = (column: Column, keys: readonly unknown[]) => {
     .values()
     .filter((value) => value !== null)
     .map((value) =>
-      makeExpression(Schema.Unknown, { kind: "parameter", value }, [])
+      makeExpression(Schema.Unknown, encodedNativeParameter(column, value), [])
     )
     .toArray();
 

@@ -74,6 +74,7 @@ import {
 } from "./select-source.ts";
 import type {
   DerivedSelection,
+  ProjectionNeedsRead,
   ScalarKey,
   ScalarNativeType,
   ScalarSchema,
@@ -194,7 +195,10 @@ type RequiresSelectDialect<
   P extends Selection,
   D extends SqlDialect,
   S extends Scope,
-> = true extends NestedSelect<P, S> | QuerySensitivity<P, S>
+> = true extends
+  | NestedSelect<P, S>
+  | QuerySensitivity<P, S>
+  | ProjectionNeedsRead<P>
   ? true
   : SqlDialect extends D & SelectionDialect<P>
     ? false
@@ -1268,9 +1272,14 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
     const table = "__eqb_first";
     const [first, ...rest] = query.projections;
 
-    const project = ({ alias }: typeof first) => ({
+    const project = ({ alias, expression }: typeof first) => ({
       alias,
-      expression: { kind: "column" as const, name: alias, table },
+      expression: {
+        kind: "column" as const,
+        name: alias,
+        native: expression.native,
+        table,
+      },
     });
 
     return {
@@ -1466,8 +1475,13 @@ type NestedResult<Q extends QueryOperand, On, A> = SelectExpression<
   OperandDialect<Q> & ExpressionDialect<On>
 > & { readonly node: NestedNode } & ExplicitDialect<true>;
 
-const nestedColumn = ({ alias, slot }: ProjectionPlan["columns"][number]) => ({
+const nestedColumn = ({
   alias,
+  expression,
+  slot,
+}: ProjectionPlan["columns"][number]) => ({
+  alias,
+  native: expression.native,
   transport: slot.jsonTransport,
 });
 

@@ -9,7 +9,7 @@ import type { SqlError, Statement } from "effect/sql";
 import { hasDuplicateColumnNames } from "./column-names.ts";
 import { inferColumnStorage } from "./column-storage.ts";
 import { getClientDialect, unsupportedDialect } from "./dialect.ts";
-import type { CheckDialect } from "./dialect.ts";
+import type { CheckDialect, MissingSourceDialect } from "./dialect.ts";
 import {
   isExpression,
   makeExpression,
@@ -18,6 +18,7 @@ import {
 import type {
   Expression,
   ExpressionDialect,
+  ExpressionNativeType,
   PredicateInput,
 } from "./expression.ts";
 import type {
@@ -43,6 +44,7 @@ import type {
 } from "./select-source.ts";
 import { QueryTypeId } from "./select.ts";
 import type { OperandDialect, QueryOperand } from "./select.ts";
+import { nativeColumnType } from "./sql-type.ts";
 import { isColumn } from "./table.ts";
 import type { Column, RowSchema, TableSource } from "./table.ts";
 import {
@@ -258,8 +260,9 @@ type ConflictDialect = "pg" | "sqlite";
 type IncomingColumn<C extends Column> = Expression<
   C["schema"],
   C,
-  SqlDialect,
-  C["schema"]["Encoded"]
+  ExpressionDialect<C>,
+  C["schema"]["Encoded"],
+  ExpressionNativeType<C>
 >;
 
 interface UpsertScope<T extends TableSource> {
@@ -391,16 +394,23 @@ interface UpdateBuilder<
   ) => UpdateQuery<T, D & ExpressionDialect<WriteInputValues<Input>>, M>;
 }
 
+type TargetDialect<T extends TableSource, D extends SqlDialect> = Exclude<
+  D,
+  MissingSourceDialect<T>
+>;
+
 export interface WriteEntrypoints<D extends SqlDialect, M extends boolean> {
   readonly insertInto: <const T extends TableSource>(
-    table: T & (T extends { readonly alias: string } ? never : unknown)
-  ) => InsertBuilder<T, D, M>;
+    table: T &
+      CheckDialect<TargetDialect<NoInfer<T>, D>> &
+      (T extends { readonly alias: string } ? never : unknown)
+  ) => InsertBuilder<T, TargetDialect<T, D>, M>;
   readonly update: <const T extends TableSource>(
-    table: T
-  ) => UpdateBuilder<T, D, M>;
+    table: T & CheckDialect<TargetDialect<NoInfer<T>, D>>
+  ) => UpdateBuilder<T, TargetDialect<T, D>, M>;
   readonly deleteFrom: <const T extends TableSource>(
-    table: T
-  ) => DeleteQuery<T, D, M>;
+    table: T & CheckDialect<TargetDialect<NoInfer<T>, D>>
+  ) => DeleteQuery<T, TargetDialect<T, D>, M>;
 }
 
 const defaultValue = { kind: "defaultValue" } as const;
@@ -654,9 +664,19 @@ const incomingColumn = (target: TableSource, key: string) => {
     throw new WriteInputError({ message: `Unknown incoming column: ${key}` });
   }
 
-  return makeExpression(
+  return makeExpression<
+    Column["schema"],
+    Column,
+    SqlDialect,
+    Column["schema"]["Encoded"],
+    never
+  >(
     column.schema,
-    { kind: "incomingColumn", name: column.name },
+    {
+      kind: "incomingColumn",
+      name: column.name,
+      native: nativeColumnType(column),
+    },
     [column]
   ) satisfies IncomingColumn<Column>;
 };
@@ -879,8 +899,23 @@ class Write extends Effectable.Class<
       );
     }
 
+    const columns = Object.values(table.c);
+
+    const unsupported = columns.find(
+      (column) =>
+        column.nativeType !== undefined &&
+        (column.sqlType[dialect]?.trim() ?? "") === ""
+    );
+
+    if (unsupported !== undefined) {
+      return unsupportedDialect(
+        op,
+        `No native SQL type for ${table.name}.${unsupported.key} on ${dialect}`
+      );
+    }
+
     if (dialect !== "pg") {
-      const names = Object.values(table.c).map(({ name }) =>
+      const names = columns.map(({ name }) =>
         dialect === "sqlite"
           ? name.replaceAll(/[A-Z]/gu, (letter) => letter.toLowerCase())
           : name.toLowerCase()

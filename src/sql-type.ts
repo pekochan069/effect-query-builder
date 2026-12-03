@@ -103,6 +103,15 @@ const sameSqlTypeName = (left: SqlTypeName, right: SqlTypeName) =>
       left.length === right.length &&
       left.every((part, index) => right[index] === part);
 
+export const sameNativeSqlType = (
+  left: SqlTypeDescriptor<unknown> | undefined,
+  right: SqlTypeDescriptor<unknown> | undefined
+) =>
+  left === undefined || right === undefined
+    ? left === right
+    : (left.array === true) === (right.array === true) &&
+      sameSqlTypeName(left.name, right.name);
+
 export const supportsNativeOperator = (
   operator: string,
   left: SqlTypeDescriptor<unknown> | undefined,

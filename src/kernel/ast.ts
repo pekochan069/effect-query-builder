@@ -129,6 +129,7 @@ export type Expression<Raw = never> = (
       readonly query: SelectStatement<Raw>;
       readonly columns: NonEmpty<{
         readonly alias: string;
+        readonly native?: SqlTypeUsage<Raw>;
         readonly transport?: JsonProjectionTransport;
       }>;
     }

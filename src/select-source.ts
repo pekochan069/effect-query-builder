@@ -32,6 +32,11 @@ import {
 import type { AliasedColumn, Column, TableSource } from "./table.ts";
 
 const DerivedTypeId = Symbol("effect-query-builder/DerivedSource");
+declare const NativeReadTypeId: unique symbol;
+
+type ProjectsNativeRead<Needed extends boolean> = true extends Needed
+  ? { readonly [NativeReadTypeId]?: true }
+  : unknown;
 
 type StringKey<Key> = `${Extract<Key, number | string>}`;
 
@@ -81,6 +86,28 @@ export type ScalarNativeType<
   P,
   Key extends ScalarKey<P>,
 > = ExpressionNativeType<ScalarFields<P>[Key]>;
+
+type HasReadHook<Declaration> = Declaration extends unknown
+  ? [
+      Extract<Declaration[keyof Declaration], { readonly read: unknown }>,
+    ] extends [never]
+    ? false
+    : true
+  : never;
+
+type SourceNeedsRead<S extends Source> = S extends DerivedSource
+  ? typeof NativeReadTypeId extends keyof S
+    ? true
+    : false
+  : HasReadHook<ScalarNativeType<S, ScalarKey<S>>>;
+
+type ItemNeedsRead<Item> = Item extends Source
+  ? SourceNeedsRead<Item>
+  : HasReadHook<ExpressionNativeType<Item>>;
+
+export type ProjectionNeedsRead<P extends Selection> = P extends Source
+  ? SourceNeedsRead<P>
+  : ItemNeedsRead<P[keyof P]>;
 
 type ProjectedNativeType<Native extends SqlTypeDeclaration> = [Native] extends [
   never,
@@ -170,7 +197,8 @@ export type DerivedSelection<
   R,
   D,
   NonScalarKey<P>
->;
+> &
+  ProjectsNativeRead<ProjectionNeedsRead<P>>;
 
 export const isDerivedSource = <T>(value: T): value is T & DerivedSource =>
   Predicate.hasProperty(value, DerivedTypeId);
@@ -231,7 +259,8 @@ type AliasedDerived<
   NonScalarKey<S>
 > &
   ExplicitDialect<NeedsExplicitDialect<S>> &
-  DialectSensitive<NeedsDialectSensitivity<S>>;
+  DialectSensitive<NeedsDialectSensitivity<S>> &
+  ProjectsNativeRead<SourceNeedsRead<S>>;
 
 export function alias<const S extends DerivedSource, const Name extends string>(
   source: S,
