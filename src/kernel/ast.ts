@@ -1,3 +1,6 @@
+import type { SqlTypeUsage } from "../sql-type.ts";
+import type { SqlDialect } from "./compile.ts";
+
 type NonEmpty<T> = readonly [T, ...T[]];
 
 export type JsonProjectionTransport = "bigint" | "date" | "json";
@@ -27,7 +30,7 @@ type BinaryOperator =
   | "?"
   | "OR";
 
-export type Expression<Raw = never> =
+export type Expression<Raw = never> = (
   | {
       readonly kind: "column";
       readonly name: string;
@@ -36,6 +39,11 @@ export type Expression<Raw = never> =
   | {
       readonly kind: "parameter";
       readonly value: unknown;
+    }
+  | {
+      readonly kind: "nativeParameter";
+      readonly value: unknown;
+      readonly native: SqlTypeUsage<Raw>;
     }
   | {
       readonly kind: "stringLiteral";
@@ -57,6 +65,17 @@ export type Expression<Raw = never> =
       readonly operator: BinaryOperator;
       readonly left: Expression<Raw>;
       readonly right: Expression<Raw>;
+    }
+  | {
+      readonly kind: "sqlOperator";
+      readonly operator: string;
+      readonly left: Expression<Raw>;
+      readonly right: Expression<Raw>;
+    }
+  | {
+      readonly kind: "cast";
+      readonly operand: Expression<Raw>;
+      readonly targets: Readonly<Partial<Record<SqlDialect, Raw>>>;
     }
   | {
       readonly kind: "not";
@@ -112,13 +131,18 @@ export type Expression<Raw = never> =
         readonly alias: string;
         readonly transport?: JsonProjectionTransport;
       }>;
-    };
+    }
+) & { readonly native?: SqlTypeUsage<Raw> };
 
 export type Relation<Raw = never> =
   | {
       readonly kind: "table";
       readonly name: QualifiedName;
       readonly alias?: string;
+      readonly nativeColumns?: readonly {
+        readonly name: string;
+        readonly dialects: readonly SqlDialect[];
+      }[];
       readonly presence?: string;
     }
   | {

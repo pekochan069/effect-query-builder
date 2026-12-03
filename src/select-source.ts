@@ -2,10 +2,19 @@ import { Predicate, Schema } from "effect";
 import type { Effect } from "effect";
 import type { SqlConnection, Statement } from "effect/sql";
 
-import type { ExplicitDialect, NeedsExplicitDialect } from "./dialect.ts";
+import type {
+  DialectSource,
+  DialectSensitive,
+  ExplicitDialect,
+  MissingSourceDialect,
+  NeedsExplicitDialect,
+  NeedsDialectSensitivity,
+} from "./dialect.ts";
 import { setColumnResultSchema } from "./expression.ts";
 import type {
   Expression,
+  ExpressionDialect,
+  ExpressionNativeType,
   ProjectedSqlValue,
   sqlNullOr,
   SqlValue,
@@ -13,13 +22,14 @@ import type {
 import type { SelectStatement } from "./kernel/ast.ts";
 import type { SqlDialect } from "./kernel/compile.ts";
 import type { ProjectionPlan, Selection } from "./select-projection.ts";
+import type { SqlTypeDeclaration } from "./sql-type.ts";
 import {
   alias as aliasTable,
   isTableSource,
   projectionColumn,
   validateIdentifier,
 } from "./table.ts";
-import type { Column, TableSource } from "./table.ts";
+import type { AliasedColumn, Column, TableSource } from "./table.ts";
 
 const DerivedTypeId = Symbol("effect-query-builder/DerivedSource");
 
@@ -67,6 +77,17 @@ export type ScalarEncoded<P, Key extends ScalarKey<P>> = FieldSchema<
   Key
 >["Encoded"];
 
+export type ScalarNativeType<
+  P,
+  Key extends ScalarKey<P>,
+> = ExpressionNativeType<ScalarFields<P>[Key]>;
+
+type ProjectedNativeType<Native extends SqlTypeDeclaration> = [Native] extends [
+  never,
+]
+  ? unknown
+  : { readonly nativeType: Native };
+
 type FieldValue<Row, Key extends string> = Key extends keyof NonNullable<Row>
   ? NonNullable<Row>[Key]
   : Key extends `${infer NumericKey extends number}`
@@ -80,6 +101,7 @@ type ProjectedSchema<P, Key extends ScalarKey<P>, Row> = Schema.Constraint &
       | FieldSchema<P, Key>["Encoded"]
       | (null extends Row | FieldValue<Row, Key> ? null : never);
     readonly DecodingServices: FieldSchema<P, Key>["DecodingServices"];
+    readonly EncodingServices: FieldSchema<P, Key>["EncodingServices"];
   };
 
 export type ScalarSchema<P, Key extends ScalarKey<P>, Row> = ReturnType<
@@ -105,7 +127,7 @@ export interface DerivedSource<
   R = unknown,
   Dialect extends SqlDialect = SqlDialect,
   NonScalarKeys extends string = string,
-> {
+> extends DialectSource<Dialect> {
   readonly [DerivedTypeId]: DerivedDefinition & {
     readonly dialect?: Dialect;
     readonly nonScalarKeys?: NonScalarKeys;
@@ -119,13 +141,9 @@ export interface DerivedSource<
 
 export type Source = TableSource | DerivedSource;
 
-type ExcludedSourceDialects<T> = T extends DerivedSource
-  ? Exclude<SqlDialect, NonNullable<T[typeof DerivedTypeId]["dialect"]>>
-  : never;
-
 export type SourceDialect<T extends Source> = Exclude<
   SqlDialect,
-  ExcludedSourceDialects<T>
+  MissingSourceDialect<T>
 >;
 
 export type DerivedSelection<
@@ -140,8 +158,13 @@ export type DerivedSelection<
     readonly [K in ScalarKey<P>]: Column<
       { readonly name: Name },
       K,
-      ProjectedSchema<P, K, Row>
-    >;
+      ProjectedSchema<P, K, Row>,
+      boolean,
+      undefined,
+      Exclude<SqlDialect, ExpressionDialect<ScalarFields<P>[K]>>,
+      ScalarNativeType<P, K>
+    > &
+      ProjectedNativeType<ScalarNativeType<P, K>>;
   },
   Row,
   R,
@@ -172,7 +195,8 @@ export const makeDerivedSource = (
         name,
         key,
         field.alias,
-        field.nullable ? Schema.NullOr(field.schema) : field.schema
+        field.nullable ? Schema.NullOr(field.schema) : field.schema,
+        field.native
       );
 
       if (field.resultSchema !== undefined) {
@@ -198,12 +222,7 @@ type AliasedDerived<
   Name,
   {
     readonly [K in keyof S["c"]]: S["c"][K] extends Column
-      ? Column<
-          { readonly name: Name },
-          S["c"][K]["key"],
-          S["c"][K]["schema"],
-          S["c"][K]["nullable"]
-        >
+      ? AliasedColumn<S["c"][K], Name>
       : never;
   },
   Effect.Success<ReturnType<S["decodeRow"]>>,
@@ -211,7 +230,8 @@ type AliasedDerived<
   SourceDialect<S>,
   NonScalarKey<S>
 > &
-  ExplicitDialect<NeedsExplicitDialect<S>>;
+  ExplicitDialect<NeedsExplicitDialect<S>> &
+  DialectSensitive<NeedsDialectSensitivity<S>>;
 
 export function alias<const S extends DerivedSource, const Name extends string>(
   source: S,

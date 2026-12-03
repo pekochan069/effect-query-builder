@@ -36,6 +36,7 @@ import {
   isSource,
 } from "./select-source.ts";
 import type { Source } from "./select-source.ts";
+import type { SqlTypeUsage } from "./sql-type.ts";
 import { isColumn } from "./table.ts";
 import type { Column } from "./table.ts";
 
@@ -98,6 +99,7 @@ export interface ProjectionField {
   readonly alias: string;
   readonly schema: Schema.Constraint;
   readonly resultSchema?: Schema.Constraint;
+  readonly native?: SqlTypeUsage;
   readonly inputs: readonly string[];
   readonly nullable: boolean;
   readonly decode: Decode;
@@ -749,7 +751,7 @@ export const planProjection: (
         ])
       );
 
-      for (const { alias, slot } of plan.columns) {
+      for (const { alias, expression, slot } of plan.columns) {
         const markers = slot.markers?.flatMap((input) => {
           const mapped = mapping.get(input);
 
@@ -760,6 +762,7 @@ export const planProjection: (
           kind: "column",
           name: alias,
           table: source.name,
+          native: expression.native,
         } as const;
 
         add(
@@ -792,7 +795,9 @@ export const planProjection: (
           return [];
         }
 
-        const alias = add(toExpressionNode(column), {
+        const node = toExpressionNode(column);
+
+        const alias = add(node, {
           ...projectionEncoding(column.schema),
           markers: requiresMarkers(marker),
           path: [...path, key],
@@ -810,6 +815,7 @@ export const planProjection: (
                   ? Effect.succeed(null)
                   : decode(row[alias]),
               inputs: marker === undefined ? [alias] : [alias, marker],
+              native: node.native,
               nullable: marker !== undefined,
               schema: column.schema,
             },
@@ -864,15 +870,12 @@ export const planProjection: (
 
       const markers = inputs.map(([, alias]) => alias);
 
-      const alias = add(
-        { kind: "column", name: field.alias, table: source.name },
-        {
-          ...projectionEncoding(field.resultSchema ?? field.schema),
-          markers: requiresMarkers(marker, markers),
-          path,
-          role: "value",
-        }
-      );
+      const alias = add(toExpressionNode(item), {
+        ...projectionEncoding(field.resultSchema ?? field.schema),
+        markers: requiresMarkers(marker, markers),
+        path,
+        role: "value",
+      });
 
       const mapping = new Map([[field.alias, alias], ...inputs]);
       const projected = forwardField(field, mapping, marker);
@@ -886,7 +889,9 @@ export const planProjection: (
       item.node.kind !== "jsonSubquery" &&
       item.references.some((column) => nullable.has(column.table.name));
 
-    const alias = add(toExpressionNode(item), {
+    const node = toExpressionNode(item);
+
+    const alias = add(node, {
       ...projectionEncoding(item.schema),
       markers: requiresMarkers(marker),
       path,
@@ -906,6 +911,7 @@ export const planProjection: (
         alias,
         decode,
         inputs: marker === undefined ? [alias] : [alias, marker],
+        native: node.native,
         nullable: marker !== undefined || expressionCanBeNull,
         schema: item.schema,
       },

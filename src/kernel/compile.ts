@@ -1,3 +1,9 @@
+import {
+  bindSqlType,
+  nativeDialects,
+  sqlDialects,
+  supportsNativeOperator,
+} from "../sql-type.ts";
 import type {
   DeleteStatement,
   Expression,
@@ -63,6 +69,10 @@ const joinSql = {
 const pgOperators = new Set<
   Extract<Expression, { kind: "binary" }>["operator"]
 >(["ILIKE", "->", "->>", "@>", "?"]);
+
+const operatorSymbol = /^[!#%&*+/<=>?@^`|~-]+$/u;
+const unsafeOperator = /--|\/\*|\*\//u;
+const pgOnlyOperatorCharacters = /[#?`]/u;
 
 export type CompileTarget =
   | SqlDialect
@@ -342,10 +352,56 @@ class Compiler<Raw> {
       this.#requireDialect(expression.operator, "pg");
     }
 
+    if (expression.operator !== "AND" && expression.operator !== "OR") {
+      this.#nativeOperator(
+        expression.operator,
+        expression.left,
+        expression.right
+      );
+    }
+
+    this.#infix(expression.operator, expression.left, expression.right);
+  }
+
+  #nativeOperator(
+    operator: string,
+    left: Expression<Raw>,
+    right: Expression<Raw>,
+    custom = false
+  ) {
+    if (!custom && left.native === undefined && right.native === undefined) {
+      return;
+    }
+
+    const allowed = sqlDialects.filter((dialect) => {
+      const leftType = left.native?.declaration[dialect];
+      const rightType = right.native?.declaration[dialect];
+
+      return (
+        (!custom && leftType === undefined && rightType === undefined) ||
+        supportsNativeOperator(operator, leftType, rightType)
+      );
+    });
+
+    this.#requireNativeDialects(
+      `Operator ${operator} for these native SQL operands`,
+      allowed
+    );
+  }
+
+  #infix(operator: string, left: Expression<Raw>, right: Expression<Raw>) {
     this.#text("(");
-    this.#expression(expression.left);
-    this.#text(` ${expression.operator} `);
-    this.#expression(expression.right);
+    this.#expression(left);
+    this.#text(` ${operator} `);
+    this.#expression(right);
+    this.#text(")");
+  }
+
+  #cast(operand: Expression<Raw>, target: Raw) {
+    this.#text("CAST(");
+    this.#expression(operand);
+    this.#text(" AS ");
+    this.#write({ kind: "raw", value: target });
     this.#text(")");
   }
 
@@ -363,6 +419,79 @@ class Compiler<Raw> {
   }
 
   #expression(expression: Expression<Raw>) {
+    if (expression.native !== undefined) {
+      const name =
+        expression.kind === "column"
+          ? `${expression.table === undefined ? "" : `${expression.table}.`}${expression.name}`
+          : "Native SQL expression";
+
+      this.#requireNativeDialects(name, nativeDialects(expression.native));
+    }
+
+    if (expression.kind === "nativeParameter") {
+      this.#requireDialect("Native SQL parameter binding", ...sqlDialects);
+
+      const descriptor =
+        this.#dialect === undefined
+          ? undefined
+          : expression.native.declaration[this.#dialect];
+
+      const value = bindSqlType(expression.value, descriptor);
+
+      if (descriptor?.castTarget === undefined) {
+        this.#write({ kind: "bind", value });
+      } else {
+        this.#cast({ kind: "parameter", value }, descriptor.castTarget);
+      }
+
+      return;
+    }
+
+    if (expression.kind === "sqlOperator") {
+      const { operator, left, right } = expression;
+
+      if (!operatorSymbol.test(operator) || unsafeOperator.test(operator)) {
+        throw new TypeError(`Invalid SQL operator: ${operator}`);
+      }
+
+      if (pgOnlyOperatorCharacters.test(operator)) {
+        this.#requireDialect(operator, "pg");
+      }
+
+      this.#nativeOperator(operator, left, right, true);
+      this.#infix(operator, left, right);
+
+      return;
+    }
+
+    if (expression.kind === "cast") {
+      this.#requireDialect("CAST", ...sqlDialects);
+
+      const target =
+        this.#dialect === undefined
+          ? undefined
+          : expression.targets[this.#dialect];
+
+      if (target === undefined) {
+        throw new UnsupportedDialectClauseError(
+          `No CAST target for the ${this.#profile} dialect profile`
+        );
+      }
+
+      this.#cast(expression.operand, target);
+
+      return;
+    }
+
+    this.#basicExpression(expression);
+  }
+
+  #basicExpression(
+    expression: Exclude<
+      Expression<Raw>,
+      { readonly kind: "nativeParameter" | "cast" | "sqlOperator" }
+    >
+  ) {
     switch (expression.kind) {
       case "column": {
         this.#column(expression);
@@ -451,6 +580,8 @@ class Compiler<Raw> {
       }
 
       case "between": {
+        this.#nativeOperator(">=", expression.operand, expression.lower);
+        this.#nativeOperator("<=", expression.operand, expression.upper);
         this.#text("(");
         this.#expression(expression.operand);
         this.#text(" BETWEEN ");
@@ -539,6 +670,7 @@ class Compiler<Raw> {
     } else {
       this.#text("(");
       this.#list(values, (value) => {
+        this.#nativeOperator("=", operand, value);
         this.#expression(value);
       });
       this.#text(")");
@@ -616,6 +748,13 @@ class Compiler<Raw> {
     }
 
     if (relation.kind === "table") {
+      for (const column of relation.nativeColumns ?? []) {
+        this.#requireNativeDialects(
+          `${relation.name.name}.${column.name}`,
+          column.dialects
+        );
+      }
+
       this.#qualifiedName(relation.name);
     } else {
       this.#subquery(relation.query);
@@ -637,6 +776,14 @@ class Compiler<Raw> {
   #alias(alias: string) {
     this.#text(" AS ");
     this.#identifier(alias);
+  }
+
+  #requireNativeDialects(sql: string, dialects: readonly SqlDialect[]) {
+    if (sqlDialects.every((dialect) => dialects.includes(dialect))) {
+      return;
+    }
+
+    this.#requireDialect(sql, ...dialects);
   }
 
   #requireDialect(sql: string, ...dialects: readonly SqlDialect[]) {
