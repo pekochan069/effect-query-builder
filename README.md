@@ -98,6 +98,59 @@ Use `.findOne()`, `.findOneOption()`, `.findNonEmpty()`, or `.stream()` to chang
 
 SQLite `RIGHT JOIN` and `FULL OUTER JOIN` require version 3.39 or later. [SQLite 3.39 release notes](https://sqlite.org/releaselog/3_39_0.html)
 
+## Native SQL types
+
+Use `defineSqlType` and `columns.<key>.nativeType` when a column needs a specific SQL type. The declaration supplies the physical type and its dialect rules, and Effect Schema encodes and decodes the application value. The same declaration works with `Table.fromSchema` and `Table.fromModel`.
+
+For example, create the PostgreSQL composite type `geometry.point_pair` with two integer fields named `x` and `y` in a migration. This declaration writes a composite literal with an explicit SQL cast and reads the value as JSON.
+
+```ts
+import {
+  bind,
+  defineSqlType,
+  eq,
+  from,
+  insertInto,
+  Table,
+} from "@pekochan069/effect-query-builder";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+
+const Pair = Schema.Struct({ x: Schema.Int, y: Schema.Int });
+
+const program = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const pointPair = defineSqlType({
+    pg: {
+      name: ["geometry", "point_pair"],
+      castTarget: sql`"geometry"."point_pair"`,
+      operators: { "=": [] },
+      bind: ({ x, y }: typeof Pair.Encoded) => `(${x},${y})`,
+      read: (column) => sql`to_jsonb(${column})`,
+    },
+  });
+  const points = Table.fromSchema(
+    "points",
+    Schema.Struct({ id: Schema.Int, location: Pair }),
+    { columns: { location: { nativeType: pointPair } } }
+  );
+
+  const location = { x: 7, y: -2 };
+  yield* insertInto(points).values({ id: 1, location });
+
+  const parameter = yield* bind(points.c.location, location, "pg");
+  return yield* from(points).where(eq(points.c.location, parameter));
+});
+```
+
+Use the same table definition with `createTable` in your migration after creating the type. The `name` array quotes each identifier separately. Use `modifiers` for types such as `vector(3)`, `array: true` for array columns, and `ddl` when the type needs a custom declaration. Treat `ddl` and `castTarget` as trusted SQL. Add a native declaration or an explicit `sqlType` fallback for every dialect you target.
+
+`operators` declares which infix operators a native type supports. An empty list accepts the same physical type. List additional right-hand types when the database supports that combination, for example `operators: { "=": ["cidr"] }` on PostgreSQL `inet`. Use `cast(input, declaration, schema)` for an explicit SQL cast. Use `sqlOperator(operator, left, right, schema, resultType)` for a declared operator such as pgvector's `<->`. The optional `resultType` preserves the result's physical type through projections.
+
+Writes use the field's Schema encoder and native bind hook. `bind(column, value, dialect)` performs that preparation for a comparison, so SELECT compilation can remain synchronous. The read hook runs on result values in SELECT, `RETURNING`, `jsonObject`, and `multiset`. Intermediate joins and set operations use the physical values. Cast set operands to a common SQL type when their native identities differ. Use an explicit dialect when compiling a fragment that applies a read hook.
+
+To use binary transport for a custom PostgreSQL type, query its OID and array OID and register the codec with the driver's client-local registry before opening the query connection. The live examples show a schema-qualified composite, binary scalar and array transport, and pgvector. [Native SQL type integration examples](tests/native-sql-types.integration.test.ts)
+
 ## Nested relations
 
 Put `multiset(query, predicate)` or `jsonObject(query, predicate)` inside `.select(...)` to fetch parent and child rows in one SQL statement.
@@ -278,11 +331,14 @@ bun run check
 
 | Test database | Environment variable | CI image |
 | --- | --- | --- |
-| PostgreSQL | `EQB_TEST_POSTGRES_URL` (`postgres://`) | `postgres:17-alpine` |
+| PostgreSQL | `EQB_TEST_POSTGRES_URL` (`postgres://`) | `pgvector/pgvector:0.8.2-pg17` |
+| pgvector | `EQB_TEST_PGVECTOR_URL` (`postgres://`) | Same PostgreSQL service |
 | MySQL | `EQB_TEST_MYSQL_URL` (`mysql://`) | `mysql:8.4.13` |
 | MariaDB | `EQB_TEST_MARIADB_URL` (`mysql://`) | `mariadb:11.4` |
 
 For a local MySQL 8 test container with its default authentication, use `?allowPublicKeyRetrieval=true` on the loopback URL.
+
+Set `EQB_TEST_PGVECTOR_URL` to a dedicated PostgreSQL test database with the pgvector extension files installed. The vector test creates the extension if needed.
 
 `bun run check-types` checks the source and verifies type regressions against the built package declarations.
 
@@ -301,7 +357,7 @@ bun run check-proofs
 
 The script runs `lsc check --backend=dafny`. Dafny checks the annotated functions in the TypeScript files listed in `LemmaScript-files.txt`.
 
-- SQL rendering preserves quoted content, doubles delimiters, and emits one placeholder and parameter per bind token in order. It rejects empty identifiers and identifiers that contain NUL. The proofs cover string literal forms and the results of empty `AND`, `OR`, `IN`, and `NOT IN`.
+- SQL rendering preserves quoted content, doubles delimiters, and emits one placeholder and parameter per bind token in order. This includes the operand and target of a cast between surrounding bind tokens. It rejects empty identifiers and identifiers that contain NUL. The proofs cover string literal forms and the results of empty `AND`, `OR`, `IN`, and `NOT IN`.
 - Clause checks cover first-row and offset-only limits, dialect support for `FULL OUTER JOIN` and `RETURNING`, and PostgreSQL restrictions on `FOR UPDATE` with `DISTINCT`, `GROUP BY`, or `HAVING`.
 - SELECT checks cover distinct projection aliases, column scope, outer join nullability, and which projection layouts and encodings can appear together in a set operation.
 - Write checks cover `INSERT SELECT` projection shape, alias order and nullability, bulk insert column order, distinct target columns, and dialect restrictions. They reject writes that would bypass whole-row validation.
