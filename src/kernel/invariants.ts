@@ -16,6 +16,11 @@ export interface RenderedTokens {
 //@ ensures forall(other: int, 0 <= other && other <= 9007199254740991 && other !== index ==> \result !== projectionAlias(other))
 export const projectionAlias = (index: number) => `__eqb_${index}`;
 
+//@ verify
+//@ contract CAST renders its operand before its target, with delimiters in SQL syntax order.
+//@ ensures \result === ["CAST(", "operand", " AS ", "target", ")"]
+export const castLayout = () => ["CAST(", "operand", " AS ", "target", ")"];
+
 export const renderTokens = (
   tokens: readonly SqlToken[],
   numbered: boolean

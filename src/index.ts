@@ -6,7 +6,11 @@ export type { SqlTypes } from "./column-storage.ts";
 
 export { defineSqlType } from "./sql-type.ts";
 
-export type { SqlTypeDeclaration, SqlTypeDescriptor } from "./sql-type.ts";
+export type {
+  SqlTypeDeclaration,
+  SqlTypeDescriptor,
+  SqlTypeName,
+} from "./sql-type.ts";
 
 export { Table } from "./table.ts";
 
@@ -27,6 +31,8 @@ export {
   asc,
   avg,
   between,
+  bind,
+  cast,
   count,
   desc,
   divide,
@@ -47,6 +53,7 @@ export {
   notInArray,
   or,
   raw,
+  sqlOperator,
   subtract,
   sum,
 } from "./expression.ts";

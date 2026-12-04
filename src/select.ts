@@ -15,8 +15,10 @@ import type { SqlConnection, SqlError } from "effect/sql";
 import { getClientDialect, unsupportedDialect } from "./dialect.ts";
 import type {
   CheckDialect,
+  DialectSensitive,
   ExplicitDialect,
   NeedsExplicitDialect,
+  NeedsDialectSensitivity,
 } from "./dialect.ts";
 import {
   isExpression,
@@ -28,6 +30,7 @@ import {
 import type {
   Expression as SelectExpression,
   ExpressionDialect,
+  ExpressionDialectSensitivity,
   ExpressionInput,
   ExpressionReferences,
   Ordering,
@@ -71,12 +74,15 @@ import {
 } from "./select-source.ts";
 import type {
   DerivedSelection,
+  ProjectionNeedsRead,
   ScalarKey,
+  ScalarNativeType,
   ScalarSchema,
   ScalarValue,
   Source,
   SourceDialect,
 } from "./select-source.ts";
+import { nativeColumnType, nativeDialects } from "./sql-type.ts";
 import { isColumn } from "./table.ts";
 import type { Column } from "./table.ts";
 
@@ -87,7 +93,8 @@ const emptyScope = Object.freeze({});
 type EmptyScope = typeof emptyScope;
 
 type SourceEntry<T extends Source> = Readonly<Record<T["name"], T>> &
-  ExplicitDialect<NeedsExplicitDialect<T>>;
+  ExplicitDialect<NeedsExplicitDialect<T>> &
+  DialectSensitive<NeedsDialectSensitivity<T>>;
 
 type Scoped<T, S extends Scope = Scope> = T | ((tables: S) => T);
 
@@ -169,6 +176,15 @@ type ProjectionNeedsDialect<P extends Selection> = P extends Source
   ? NeedsExplicitDialect<P>
   : NeedsExplicitDialect<P[keyof P]>;
 
+type QuerySensitivity<P extends Selection, S extends Scope> =
+  | NeedsDialectSensitivity<S>
+  | (P extends Source
+      ? NeedsDialectSensitivity<P>
+      : NeedsDialectSensitivity<P[keyof P]>);
+
+type ScopeSensitivity<S extends Scope, Item> = S &
+  DialectSensitive<ExpressionDialectSensitivity<Item>>;
+
 type NestedSelect<P extends Selection, S extends Scope> = true extends
   | ProjectionNeedsDialect<P>
   | NeedsExplicitDialect<S>
@@ -179,12 +195,14 @@ type RequiresSelectDialect<
   P extends Selection,
   D extends SqlDialect,
   S extends Scope,
-> =
-  NestedSelect<P, S> extends true
-    ? true
-    : SqlDialect extends D & SelectionDialect<P>
-      ? false
-      : true;
+> = true extends
+  | NestedSelect<P, S>
+  | QuerySensitivity<P, S>
+  | ProjectionNeedsRead<P>
+  ? true
+  : SqlDialect extends D & SelectionDialect<P>
+    ? false
+    : true;
 
 type CheckExpression<Input, S extends Scope, D extends SqlDialect> = CheckInput<
   Input,
@@ -270,7 +288,8 @@ type OperandSource<
   Exclude<Effect.Services<Q>, SqlClient.SqlClient>,
   OperandDialect<Q>
 > &
-  ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>;
+  ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>> &
+  DialectSensitive<NeedsDialectSensitivity<ReturnType<Q[typeof QueryTypeId]>>>;
 
 type SetOperand<Q extends QueryOperand, Row> = Q &
   (Types.Equals<OperandRow<Q>, Row> extends true ? unknown : never);
@@ -307,7 +326,8 @@ interface SelectResult<
     ? unknown
     : Statement.Fragment["segments"];
   readonly [QueryTypeId]: () => QuerySnapshot<P, S> &
-    ExplicitDialect<NestedSelect<P, S>>;
+    ExplicitDialect<NestedSelect<P, S>> &
+    DialectSensitive<QuerySensitivity<P, S>>;
   readonly as: <const Name extends string>(
     name: Name
   ) => DerivedSelection<
@@ -317,21 +337,24 @@ interface SelectResult<
     DecodeServices<P>,
     D & SelectionDialect<P>
   > &
-    ExplicitDialect<NestedSelect<P, S>>;
+    ExplicitDialect<NestedSelect<P, S>> &
+    DialectSensitive<QuerySensitivity<P, S>>;
   readonly scalar: <const Key extends ScalarKey<P>>(
     key: Key
   ) => SelectExpression<
     ScalarSchema<P, Key, Result<P, N, Override>>,
     never,
     D & SelectionDialect<P>,
-    ScalarValue<P, Key>
+    ScalarValue<P, Key>,
+    ScalarNativeType<P, Key>
   > &
-    ExplicitDialect<NestedSelect<P, S>>;
+    ExplicitDialect<NestedSelect<P, S>> &
+    DialectSensitive<QuerySensitivity<P, S>>;
   readonly with: <const Name extends string, Q extends QueryOperand>(
     name: Name & (Name extends keyof C ? never : unknown),
     query: Scoped<Q & CheckOperand<Q, D & SelectionDialect<P>>, C>
   ) => SelectBuilder<
-    S &
+    ScopeSensitivity<S, ReturnType<Q[typeof QueryTypeId]>> &
       ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
     P,
     N,
@@ -344,7 +367,7 @@ interface SelectResult<
     query: SetOperand<Q, Result<P, N, Override>> &
       CheckOperand<Q, D & SelectionDialect<P>>
   ) => SelectResult<
-    S &
+    ScopeSensitivity<S, ReturnType<Q[typeof QueryTypeId]>> &
       ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
     P,
     N,
@@ -357,7 +380,7 @@ interface SelectResult<
     query: SetOperand<Q, Result<P, N, Override>> &
       CheckOperand<Q, D & SelectionDialect<P>>
   ) => SelectResult<
-    S &
+    ScopeSensitivity<S, ReturnType<Q[typeof QueryTypeId]>> &
       ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
     P,
     N,
@@ -370,7 +393,7 @@ interface SelectResult<
     query: SetOperand<Q, Result<P, N, Override>> &
       CheckOperand<Q, D & SelectionDialect<P>>
   ) => SelectResult<
-    S &
+    ScopeSensitivity<S, ReturnType<Q[typeof QueryTypeId]>> &
       ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
     P,
     N,
@@ -383,7 +406,7 @@ interface SelectResult<
     query: SetOperand<Q, Result<P, N, Override>> &
       CheckOperand<Q, D & SelectionDialect<P>>
   ) => SelectResult<
-    S &
+    ScopeSensitivity<S, ReturnType<Q[typeof QueryTypeId]>> &
       ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
     P,
     N,
@@ -501,7 +524,7 @@ export interface SelectQuery<
       S & SourceEntry<NoInfer<T>>
     >
   ) => SelectQuery<
-    S & SourceEntry<T>,
+    ScopeSensitivity<S, On> & SourceEntry<T>,
     P,
     N,
     D & SourceDialect<T> & ExpressionDialect<On>,
@@ -518,7 +541,7 @@ export interface SelectQuery<
       S & SourceEntry<NoInfer<T>>
     >
   ) => SelectQuery<
-    S & SourceEntry<T>,
+    ScopeSensitivity<S, On> & SourceEntry<T>,
     P,
     N | T["name"],
     D & SourceDialect<T> & ExpressionDialect<On>,
@@ -535,7 +558,7 @@ export interface SelectQuery<
       S & SourceEntry<NoInfer<T>>
     >
   ) => SelectQuery<
-    S & SourceEntry<T>,
+    ScopeSensitivity<S, On> & SourceEntry<T>,
     P,
     N | Extract<keyof S, string>,
     D & SourceDialect<T> & ExpressionDialect<On>,
@@ -553,7 +576,7 @@ export interface SelectQuery<
       S & SourceEntry<NoInfer<T>>
     >
   ) => SelectQuery<
-    S & SourceEntry<T>,
+    ScopeSensitivity<S, On> & SourceEntry<T>,
     P,
     N | Extract<keyof S, string> | T["name"],
     Exclude<D & SourceDialect<T> & ExpressionDialect<On>, "mysql">,
@@ -565,35 +588,91 @@ export interface SelectQuery<
   ) => SelectQuery<S & SourceEntry<T>, P, N, D & SourceDialect<T>, Override, C>;
   readonly where: <const T extends PredicateInput>(
     predicate: Scoped<T & CheckExpression<T, S, D & SelectionDialect<P>>, S>
-  ) => SelectQuery<S, P, N, D & ExpressionDialect<T>, Override, C>;
+  ) => SelectQuery<
+    ScopeSensitivity<S, T>,
+    P,
+    N,
+    D & ExpressionDialect<T>,
+    Override,
+    C
+  >;
   readonly having: <const T extends PredicateInput>(
     predicate: Scoped<T & CheckExpression<T, S, D & SelectionDialect<P>>, S>
-  ) => SelectQuery<S, P, N, D & ExpressionDialect<T>, Override, C>;
+  ) => SelectQuery<
+    ScopeSensitivity<S, T>,
+    P,
+    N,
+    D & ExpressionDialect<T>,
+    Override,
+    C
+  >;
   readonly groupBy: {
     <const T extends readonly ExpressionInput[]>(
       ...items: T & CheckExpression<T[number], S, D & SelectionDialect<P>>
-    ): SelectQuery<S, P, N, D & ExpressionDialect<T[number]>, Override, C>;
+    ): SelectQuery<
+      ScopeSensitivity<S, T[number]>,
+      P,
+      N,
+      D & ExpressionDialect<T[number]>,
+      Override,
+      C
+    >;
     <const T extends ExpressionInput>(
       item: (tables: S) => T & CheckExpression<T, S, D & SelectionDialect<P>>
-    ): SelectQuery<S, P, N, D & ExpressionDialect<T>, Override, C>;
+    ): SelectQuery<
+      ScopeSensitivity<S, T>,
+      P,
+      N,
+      D & ExpressionDialect<T>,
+      Override,
+      C
+    >;
     <const T extends readonly ExpressionInput[]>(
       items: (
         tables: S
       ) => T & CheckExpression<T[number], S, D & SelectionDialect<P>>
-    ): SelectQuery<S, P, N, D & ExpressionDialect<T[number]>, Override, C>;
+    ): SelectQuery<
+      ScopeSensitivity<S, T[number]>,
+      P,
+      N,
+      D & ExpressionDialect<T[number]>,
+      Override,
+      C
+    >;
   };
   readonly orderBy: {
     <const T extends readonly OrderItem[]>(
       ...items: T & CheckExpression<T[number], S, D & SelectionDialect<P>>
-    ): SelectQuery<S, P, N, D & ExpressionDialect<T[number]>, Override, C>;
+    ): SelectQuery<
+      ScopeSensitivity<S, T[number]>,
+      P,
+      N,
+      D & ExpressionDialect<T[number]>,
+      Override,
+      C
+    >;
     <const T extends OrderItem>(
       item: (tables: S) => T & CheckExpression<T, S, D & SelectionDialect<P>>
-    ): SelectQuery<S, P, N, D & ExpressionDialect<T>, Override, C>;
+    ): SelectQuery<
+      ScopeSensitivity<S, T>,
+      P,
+      N,
+      D & ExpressionDialect<T>,
+      Override,
+      C
+    >;
     <const T extends readonly OrderItem[]>(
       items: (
         tables: S
       ) => T & CheckExpression<T[number], S, D & SelectionDialect<P>>
-    ): SelectQuery<S, P, N, D & ExpressionDialect<T[number]>, Override, C>;
+    ): SelectQuery<
+      ScopeSensitivity<S, T[number]>,
+      P,
+      N,
+      D & ExpressionDialect<T[number]>,
+      Override,
+      C
+    >;
   };
   readonly limit: (count: number) => SelectQuery<S, P, N, D, Override, C>;
   readonly offset: (count: number) => SelectQuery<S, P, N, D, Override, C>;
@@ -729,6 +808,13 @@ const relation: (
       alias: source.alias,
       kind: "table",
       name: source.identifier,
+      nativeColumns: Object.values(source.c).flatMap((column) => {
+        const native = nativeColumnType(column);
+
+        return native === undefined
+          ? []
+          : [{ name: column.key, dialects: nativeDialects(native) }];
+      }),
       presence,
     };
   }
@@ -843,6 +929,7 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
 
     const node = {
       kind: "subquery",
+      native: field.native,
       query: {
         from: { relation: { alias, kind: "subquery", query: this.#ast() } },
         kind: "select",
@@ -1185,9 +1272,14 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
     const table = "__eqb_first";
     const [first, ...rest] = query.projections;
 
-    const project = ({ alias }: typeof first) => ({
+    const project = ({ alias, expression }: typeof first) => ({
       alias,
-      expression: { kind: "column" as const, name: alias, table },
+      expression: {
+        kind: "column" as const,
+        name: alias,
+        native: expression.native,
+        table,
+      },
     });
 
     return {
@@ -1329,7 +1421,7 @@ export interface SelectEntrypoints<D extends SqlDialect> {
     name: Name,
     query: Q & CheckOperand<Q, D>
   ) => SelectQuery<
-    EmptyScope &
+    ScopeSensitivity<EmptyScope, ReturnType<Q[typeof QueryTypeId]>> &
       ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
     never,
     never,
@@ -1383,8 +1475,13 @@ type NestedResult<Q extends QueryOperand, On, A> = SelectExpression<
   OperandDialect<Q> & ExpressionDialect<On>
 > & { readonly node: NestedNode } & ExplicitDialect<true>;
 
-const nestedColumn = ({ alias, slot }: ProjectionPlan["columns"][number]) => ({
+const nestedColumn = ({
   alias,
+  expression,
+  slot,
+}: ProjectionPlan["columns"][number]) => ({
+  alias,
+  native: expression.native,
   transport: slot.jsonTransport,
 });
 

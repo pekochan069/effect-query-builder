@@ -1,7 +1,11 @@
 import { Data, Effect, Predicate, Schema, SchemaAST } from "effect";
 import type { Statement } from "effect/sql";
 
-import { isExpression, toExpressionNode } from "./expression.ts";
+import {
+  encodedNativeParameter,
+  isExpression,
+  toExpressionNode,
+} from "./expression.ts";
 import type {
   Expression,
   ExpressionReferences,
@@ -67,12 +71,6 @@ type InvalidWriteInput<
 export type WriteInputValues<Input> = Input extends unknown
   ? Input[keyof Input]
   : never;
-
-const writeParameter = <T>(value: T) =>
-  ({
-    kind: "parameter",
-    value,
-  }) satisfies Node<Statement.Fragment>;
 
 const hasWriteValue = (value: unknown): value is SqlValueInput =>
   isColumn(value) || isExpression(value);
@@ -200,7 +198,7 @@ export const encodeWriteRow = (
 
       assignments.push({
         column: column.name,
-        value: expression ?? writeParameter(value),
+        value: expression ?? encodedNativeParameter(column, value),
       });
     }
 

@@ -73,6 +73,16 @@ lemma projectionAlias_ensures(index: int)
 {
 }
 
+function castLayout(): seq<string>
+{
+  ["CAST(", "operand", " AS ", "target", ")"]
+}
+
+lemma castLayout_ensures()
+  ensures (castLayout() == ["CAST(", "operand", " AS ", "target", ")"])
+{
+}
+
 function supportsClause(dialect: string, clause: string): bool
 {
   if ((clause == "insertReturning") || (clause == "deleteReturning")) then

@@ -1,0 +1,160 @@
+import {
+  alias,
+  bind,
+  cast,
+  defineSqlType,
+  eq,
+  from,
+  inArray,
+  isNull,
+  notInArray,
+  select,
+  sqlOperator,
+  Table,
+  withCte,
+} from "@pekochan069/effect-query-builder";
+import type { like } from "@pekochan069/effect-query-builder";
+import type * as sqlite from "@pekochan069/effect-query-builder/sqlite";
+import { Schema } from "effect";
+import type { Types } from "effect";
+import { Statement } from "effect/sql";
+
+const inet = defineSqlType({
+  pg: { name: "inet", operators: { "=": ["cidr"], "<<": ["cidr"] } },
+});
+
+const cidr = defineSqlType({ pg: { name: "cidr" } });
+
+const hosts = Table.fromSchema(
+  "hosts",
+  Schema.Struct({
+    address: Schema.String,
+    label: Schema.String,
+    prefix: Schema.String,
+  }),
+  { columns: { address: { nativeType: inet }, prefix: { nativeType: cidr } } }
+);
+
+const source = alias(hosts, "source");
+
+const inner = from(source).select({
+  address: source.c.address,
+  label: source.c.label,
+  prefix: source.c.prefix,
+});
+
+const derived = alias(inner.as("inner"), "derived");
+const compatible = from(derived).where(eq(derived.c.address, derived.c.prefix));
+
+const cte = withCte("host_cte", inner)
+  .from(({ host_cte }) => host_cte)
+  .where(({ host_cte }) =>
+    sqlOperator("<<", host_cte.c.address, host_cte.c.prefix, Schema.Boolean)
+  );
+
+export const bound = bind(derived.c.address, "192.0.2.1", "pg");
+
+const fallback = Table.fromSchema(
+  "fallback",
+  Schema.Struct({ address: Schema.String }),
+  { columns: { address: { nativeType: inet, sqlType: { sqlite: "TEXT" } } } }
+);
+
+const fallbackQuery = from(fallback).where(eq(fallback.c.address, "192.0.2.1"));
+
+const literal = (text: string) => Statement.fragment([Statement.literal(text)]);
+
+const numeric = defineSqlType({
+  pg: { name: "integer", castTarget: literal("integer") },
+  sqlite: { name: "integer", castTarget: literal("integer") },
+  mysql: { name: "signed", castTarget: literal("signed") },
+});
+
+const castValue = cast("1", numeric, Schema.Int);
+const portableCast = select({ value: castValue });
+const base = Table.fromSchema("base", Schema.Struct({ id: Schema.Int }));
+const included = inArray<typeof base.c.id, number>(base.c.id, [1]);
+const excluded = notInArray<typeof base.c.id, number>(base.c.id, [2]);
+export const legacyMembership = from(base).where(included).where(excluded);
+const castPredicate = from(base).where(isNull(castValue));
+const castSource = from(portableCast.as("casted"));
+
+const absentPg = defineSqlType({
+  pg: undefined,
+  sqlite: { name: "INTEGER", operators: { "+": [] } },
+});
+
+const local = Table.fromSchema("local", Schema.Struct({ id: Schema.Int }), {
+  columns: { id: { nativeType: absentPg, sqlType: { pg: "INTEGER" } } },
+});
+
+const absentSqlite = defineSqlType({
+  pg: { name: "INTEGER" },
+  sqlite: undefined,
+});
+
+type Check<T extends true> = T;
+
+export type NativeExpressionChecks = [
+  Check<Types.Equals<Parameters<typeof bind<typeof local.c.id>>[2], "sqlite">>,
+  Check<
+    Types.Equals<
+      Parameters<
+        typeof sqlOperator<
+          "+",
+          typeof local.c.id,
+          typeof local.c.id,
+          typeof Schema.Int,
+          typeof absentSqlite
+        >
+      >[2],
+      never
+    >
+  >,
+  Check<Types.Equals<Parameters<typeof compatible.compile>[0], "pg">>,
+  Check<Types.Equals<Parameters<typeof cte.compile>[0], "pg">>,
+  Check<Types.Equals<Parameters<typeof sqlite.from<typeof source>>[0], never>>,
+  Check<
+    Types.Equals<
+      Parameters<
+        typeof eq<typeof derived.c.address, typeof derived.c.label>
+      >[1],
+      never
+    >
+  >,
+  Check<
+    Types.Equals<
+      Parameters<typeof eq<typeof derived.c.address, string>>[1],
+      never
+    >
+  >,
+  Check<
+    Types.Equals<
+      Parameters<typeof like<typeof derived.c.address, string>>[1],
+      never
+    >
+  >,
+  Check<
+    Types.Equals<
+      Parameters<
+        typeof sqlOperator<
+          "&&",
+          typeof derived.c.address,
+          typeof derived.c.prefix,
+          typeof Schema.Boolean
+        >
+      >[2],
+      never
+    >
+  >,
+  Check<
+    Types.Equals<
+      Parameters<typeof bind<typeof derived.c.address, "pg">>[1],
+      string
+    >
+  >,
+  Check<Types.Equals<Parameters<typeof fallbackQuery.compile>[0], "sqlite">>,
+  Check<Types.Equals<Parameters<typeof portableCast.toFragment>["length"], 1>>,
+  Check<Types.Equals<Parameters<typeof castPredicate.toFragment>["length"], 1>>,
+  Check<Types.Equals<Parameters<typeof castSource.toFragment>["length"], 1>>,
+];

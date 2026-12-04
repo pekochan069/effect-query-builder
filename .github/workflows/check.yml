@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-22.04
     services:
       postgres:
-        image: postgres:17-alpine
+        image: pgvector/pgvector:0.8.2-pg17
         env:
           POSTGRES_USER: eqb
           POSTGRES_PASSWORD: eqb
@@ -86,5 +86,6 @@ jobs:
         env:
           TZ: America/Los_Angeles
           EQB_TEST_POSTGRES_URL: postgres://eqb:eqb@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/eqb
+          EQB_TEST_PGVECTOR_URL: postgres://eqb:eqb@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/eqb
           EQB_TEST_MYSQL_URL: mysql://eqb:eqb@127.0.0.1:${{ job.services.mysql.ports['3306'] }}/eqb?allowPublicKeyRetrieval=true
           EQB_TEST_MARIADB_URL: mysql://eqb:eqb@127.0.0.1:${{ job.services.mariadb.ports['3306'] }}/eqb
