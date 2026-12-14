@@ -33,6 +33,7 @@ import {
   quoteWithDoubledDelimiter,
   renderTokens,
   rowLockMode,
+  rowLockWait,
   stringLiteralStyle,
   supportsClause,
 } from "./invariants.ts";
@@ -1447,7 +1448,7 @@ class Compiler<Raw> {
         );
       }
 
-      this.#text(` ${mode}`);
+      this.#text(` ${mode}${rowLockWait(query.lock.wait)}`);
     }
   }
 

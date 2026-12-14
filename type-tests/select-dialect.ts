@@ -239,3 +239,46 @@ export const checkConditionalDialectTypes = (flag: boolean) => {
   pg.withCte("source", flag ? pgQuery : portable);
   pg.from(flag ? pgQuery.as("source") : portable.as("source"));
 };
+
+const unlocked = from(documents);
+
+const shared = unlocked
+  .forShare()
+  .where(eq(documents.c.id, 1))
+  .select({ id: documents.c.id });
+
+const nonblocking = shared
+  .orderBy(documents.c.id)
+  .limit(1)
+  .skipLocked()
+  .offset(1);
+
+const sqliteOnly = sqlite.from(documents);
+
+type AvailableLocks<Q> = {
+  [K in keyof Q]-?: K extends "forShare" | "forUpdate" | "nowait" | "skipLocked"
+    ? Q[K] extends () => void
+      ? K
+      : never
+    : never;
+}[keyof Q];
+
+export type UnlockedMethods = Check<
+  Types.Equals<AvailableLocks<typeof unlocked>, "forShare" | "forUpdate">
+>;
+
+export type LockedMethods = Check<
+  Types.Equals<AvailableLocks<typeof shared>, "nowait" | "skipLocked">
+>;
+
+export type NonblockingMethods = Check<
+  Types.Equals<AvailableLocks<typeof nonblocking>, never>
+>;
+
+export type SQLiteMethods = Check<
+  Types.Equals<AvailableLocks<typeof sqliteOnly>, never>
+>;
+
+export type LockDialects = Check<
+  Types.Equals<Parameters<typeof nonblocking.compile>[0], "pg" | "mysql">
+>;

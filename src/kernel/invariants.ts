@@ -182,3 +182,16 @@ export const emptyLogicalIdentity = (operator: "AND" | "OR") =>
 //@ ensures mode === "share" ==> \result === "FOR SHARE"
 export const rowLockMode = (mode: "update" | "share") =>
   mode === "update" ? "FOR UPDATE" : "FOR SHARE";
+
+export const rowLockWait = (wait: "nowait" | "skipLocked" | undefined) => {
+  //@ verify
+  //@ contract A waiting row lock needs no suffix. Nonblocking locks use the selected SQL policy.
+  //@ ensures wait === undefined ==> \result === ""
+  //@ ensures wait === "nowait" ==> \result === " NOWAIT"
+  //@ ensures wait === "skipLocked" ==> \result === " SKIP LOCKED"
+  if (wait === undefined) {
+    return "";
+  }
+
+  return wait === "nowait" ? " NOWAIT" : " SKIP LOCKED";
+};
