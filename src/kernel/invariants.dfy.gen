@@ -224,6 +224,20 @@ lemma emptyLogicalIdentity_ensures(operator: string)
 {
 }
 
+function rowLockMode(mode: string): string
+{
+  if (mode == "update") then
+    "FOR UPDATE"
+  else
+    "FOR SHARE"
+}
+
+lemma rowLockMode_ensures(mode: string)
+  ensures ((mode == "update") ==> (rowLockMode(mode) == "FOR UPDATE"))
+  ensures ((mode == "share") ==> (rowLockMode(mode) == "FOR SHARE"))
+{
+}
+
 method renderTokens(tokens: seq<SqlToken>, numbered: bool) returns (res: RenderedTokens)
   ensures (|res.params| <= |tokens|)
 {

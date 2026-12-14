@@ -175,3 +175,10 @@ export const allowsPgRowLock = (
 //@ ensures operator === "OR" ==> !\result
 export const emptyLogicalIdentity = (operator: "AND" | "OR") =>
   operator === "AND";
+
+//@ verify
+//@ contract SELECT row locks render the chosen SQL mode.
+//@ ensures mode === "update" ==> \result === "FOR UPDATE"
+//@ ensures mode === "share" ==> \result === "FOR SHARE"
+export const rowLockMode = (mode: "update" | "share") =>
+  mode === "update" ? "FOR UPDATE" : "FOR SHARE";

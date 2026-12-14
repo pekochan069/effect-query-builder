@@ -119,6 +119,7 @@ test("rejects a PostgreSQL query on a SQLite client before acquiring a connectio
     from(documents).where(pg.ilike(documents.c.name, "d%")),
     from(documents).distinctOn(documents.c.id),
     from(documents).forUpdate(),
+    from(documents).forShare(),
   ];
 
   const messages = queries.map(
@@ -133,6 +134,7 @@ test("rejects a PostgreSQL query on a SQLite client before acquiring a connectio
     "ILIKE is unsupported by the sqlite dialect profile",
     "DISTINCT ON is unsupported by the sqlite dialect profile",
     "FOR UPDATE is unsupported by the sqlite dialect profile",
+    "FOR SHARE is unsupported by the sqlite dialect profile",
   ]);
 });
 
@@ -167,4 +169,27 @@ test("requires an explicit dialect when interpolating a dialect-specific SELECT"
     'SELECT * FROM (SELECT "documents"."id" AS "__eqb_0" FROM "documents")',
     [],
   ]);
+});
+
+test("renders FOR SHARE after pagination on PostgreSQL and MySQL", () => {
+  const query = from(documents).forShare().limit(3).offset(1);
+
+  for (const dialect of ["pg", "mysql"] as const) {
+    expect(query.compile(dialect).sql).toEndWith("LIMIT 3 OFFSET 1 FOR SHARE");
+  }
+});
+
+test("rejects FOR SHARE on grouped or distinct PostgreSQL queries", () => {
+  const locked = from(documents).forShare();
+
+  for (const query of [
+    locked.distinct(),
+    locked.distinctOn(documents.c.id),
+    locked.groupBy(documents.c.id),
+    locked.having(eq(documents.c.id, 1)),
+  ]) {
+    expect(() => query.compile("pg")).toThrow(
+      "PostgreSQL FOR SHARE requires a SELECT without DISTINCT, GROUP BY, or HAVING"
+    );
+  }
 });

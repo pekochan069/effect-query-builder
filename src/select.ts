@@ -689,6 +689,7 @@ export interface SelectQuery<
     Override,
     C
   >;
+  readonly forShare: SelectQuery<S, P, N, D, Override, C>["forUpdate"];
   readonly forUpdate: (
     ...check: [D & SelectionDialect<P> & ("pg" | "mysql")] extends [never]
       ? [never]
@@ -718,7 +719,7 @@ interface SelectState {
   readonly nullable: ReadonlySet<string>;
   readonly distinct?: true | readonly [SqlExpression, ...SqlExpression[]];
   readonly dialect?: SqlDialect;
-  readonly forUpdate?: true;
+  readonly lock?: SelectAst["lock"];
   readonly where?: SqlExpression;
   readonly groupBy: readonly SqlExpression[];
   readonly having?: SqlExpression;
@@ -1168,10 +1169,16 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
     });
   }
 
+  forShare() {
+    this.#requireSimpleSelect();
+
+    return this.#copy({ lock: { mode: "share" } });
+  }
+
   forUpdate() {
     this.#requireSimpleSelect();
 
-    return this.#copy({ forUpdate: true });
+    return this.#copy({ lock: { mode: "update" } });
   }
 
   $if(condition: boolean, apply: (query: Query) => Query) {
@@ -1229,7 +1236,7 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
     const {
       dialect,
       distinct,
-      forUpdate,
+      lock,
       groupBy,
       having,
       joins,
@@ -1257,7 +1264,7 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
     return {
       dialect,
       distinct,
-      forUpdate,
+      lock,
       from:
         source === undefined
           ? undefined
