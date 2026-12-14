@@ -8,6 +8,7 @@ import { SqlClient, SqlError, Statement } from "effect/sql";
 import type { SqlConnection } from "effect/sql";
 
 import {
+  $notNull,
   add,
   alias,
   deleteFrom,
@@ -963,5 +964,23 @@ test("rejects case-insensitive write column collisions on SQLite and MySQL", () 
   expect(Effect.runSync(query.compile("pg"))).toEqual({
     params: [8, 9],
     sql: 'UPDATE "totals" SET "Hits" = $1, "HITS" = $2',
+  });
+});
+
+test("INSERT SELECT rejects a nullable joined field even with $notNull", () => {
+  const target = Table.fromSchema("target", Schema.Struct({ id: Schema.Int }));
+  const other = alias(target, "other");
+
+  const source = from(target)
+    .leftJoin(other, eq(other.c.id, target.c.id))
+    .select({ id: $notNull(other.c.id) });
+
+  const query = insertInto(target).fromSelect(source);
+
+  expect(Effect.runSync(Effect.result(query.compile("pg")))).toMatchObject({
+    failure: {
+      _tag: "WriteInputError",
+      message: "INSERT SELECT cannot write nullable projection id",
+    },
   });
 });

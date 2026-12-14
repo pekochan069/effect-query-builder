@@ -116,7 +116,6 @@ const decodeNonNull = Schema.decodeUnknownEffect(
 
 const requireValue: (field: ProjectionField) => ProjectionField = (field) => ({
   ...field,
-  nullable: false,
   decode: (row) =>
     row[field.alias] === null
       ? decodeNonNull(null)
