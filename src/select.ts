@@ -150,6 +150,12 @@ type CheckSelection<P extends Selection, S extends Scope> = P extends Source
     ? unknown
     : never;
 
+type CheckedSelection<
+  P extends Selection,
+  S extends Scope,
+  D extends SqlDialect,
+> = P & CheckSelection<P, S> & CheckDialect<D & NoInfer<SelectionDialect<P>>>;
+
 type FromProjection<P extends Selection, T extends Source> = [P] extends [never]
   ? T
   : P;
@@ -511,14 +517,14 @@ export interface SelectQuery<
     C,
     Lock
   >;
-  readonly select: <const Next extends Selection>(
-    selection: Scoped<
-      Next &
-        CheckSelection<Next, S> &
-        CheckDialect<D & NoInfer<SelectionDialect<Next>>>,
-      S
-    >
-  ) => SelectQuery<S, Next, N, D, never, C, Lock>;
+  readonly select: {
+    <const Next extends Exclude<Selection, Source>>(
+      selection: CheckedSelection<Next, S, D>
+    ): SelectQuery<S, Next, N, D, never, C, Lock>;
+    <const Next extends Selection>(
+      selection: Scoped<CheckedSelection<Next, S, D>, S>
+    ): SelectQuery<S, Next, N, D, never, C, Lock>;
+  };
   readonly innerJoin: <const T extends Source, const On extends PredicateInput>(
     source: Scoped<
       NewSource<S, T> & CheckSource<T, D & SelectionDialect<P>>,

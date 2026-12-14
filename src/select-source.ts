@@ -81,13 +81,15 @@ export type FieldSchema<
   ? ScalarFields<P>[Key]["schema"]
   : never;
 
-export type NullableKeys<P, N extends string> = {
-  [K in ScalarKey<P>]: null extends FieldSchema<P, K>["Encoded"]
-    ? K
-    : true extends IsOuter<ScalarFields<P>[K], N>
-      ? K
-      : never;
-}[ScalarKey<P>];
+export type NullableKeys<P, N extends string> = P extends unknown
+  ? {
+      [K in ScalarKey<P>]: null extends FieldSchema<P, K>["Encoded"]
+        ? K
+        : true extends IsOuter<ScalarFields<P>[K], N>
+          ? K
+          : never;
+    }[ScalarKey<P>]
+  : never;
 
 export type ScalarNativeType<
   P,
