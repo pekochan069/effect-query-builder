@@ -1,6 +1,7 @@
 import {
   Array as Arr,
   Effect,
+  Equal,
   Predicate,
   Schema,
   SchemaAST,
@@ -231,6 +232,7 @@ interface ProjectionSlot {
   readonly booleanCodec?: "predicate" | "bit";
   readonly numericTransport?: true;
   readonly jsonTransport?: JsonProjectionTransport;
+  readonly nestedAssertions?: readonly NestedAssertion[];
 }
 
 const literalFamily = (value: SchemaAST.LiteralValue) => {
@@ -277,7 +279,17 @@ const encodedFamily: (ast: SchemaAST.AST) => string | undefined = (ast) => {
     : undefined;
 };
 
-const jsonProjectionSchemas = new WeakSet<SchemaAST.AST>();
+interface NestedAssertion {
+  readonly alias: string;
+  readonly path: FieldPath;
+  readonly laterJoins?: number;
+  readonly children?: readonly NestedAssertion[];
+}
+
+const jsonProjectionSchemas = new WeakMap<
+  SchemaAST.AST,
+  readonly NestedAssertion[]
+>();
 
 const jsonRow = Schema.Record(Schema.String, Schema.Unknown);
 const jsonRows = Schema.Array(jsonRow);
@@ -301,6 +313,11 @@ const fromSqlDate = (value: string) => {
 
   return new Date(wallClock.test(iso) ? `${iso}Z` : iso);
 };
+
+const laterJoinCount = (slot: ProjectionSlot) =>
+  slot.assertionMarkerCount === undefined
+    ? undefined
+    : (slot.markers?.length ?? 0) - slot.assertionMarkerCount;
 
 export const nestedRowSchema = (
   plan: ProjectionPlan,
@@ -355,7 +372,16 @@ export const nestedRowSchema = (
     })
   );
 
-  jsonProjectionSchemas.add(schema.ast);
+  const assertions = plan.columns.flatMap(({ alias, slot }) => {
+    const laterJoins = laterJoinCount(slot);
+    const children = slot.nestedAssertions;
+
+    return laterJoins === undefined && children === undefined
+      ? []
+      : [{ alias, path: slot.path, laterJoins, children }];
+  });
+
+  jsonProjectionSchemas.set(schema.ast, assertions);
 
   return schema;
 };
@@ -393,10 +419,19 @@ const projectionEncoding: (
   schema: Schema.Constraint
 ) => Pick<
   ProjectionSlot,
-  "encoding" | "booleanCodec" | "numericTransport" | "jsonTransport"
+  | "encoding"
+  | "booleanCodec"
+  | "numericTransport"
+  | "jsonTransport"
+  | "nestedAssertions"
 > = (schema) => {
-  if (jsonProjectionSchemas.has(schema.ast)) {
-    return { jsonTransport: "json" };
+  const assertions = jsonProjectionSchemas.get(schema.ast);
+
+  if (assertions !== undefined) {
+    return {
+      jsonTransport: "json",
+      nestedAssertions: assertions.length === 0 ? undefined : assertions,
+    };
   }
 
   const family = expressionSqlFamily(schema.ast);
@@ -566,11 +601,6 @@ const projectionLayout = (columns: readonly ProjectionColumn[]) => {
   }));
 };
 
-const laterJoinCount = (slot: ProjectionSlot) =>
-  slot.assertionMarkerCount === undefined
-    ? undefined
-    : (slot.markers?.length ?? 0) - slot.assertionMarkerCount;
-
 const assertCompatibleEncoding = (
   left: readonly ProjectionColumn[],
   right: readonly ProjectionColumn[]
@@ -582,6 +612,7 @@ const assertCompatibleEncoding = (
       return (
         other !== undefined &&
         (laterJoinCount(slot) !== laterJoinCount(other) ||
+          !Equal.equals(slot.nestedAssertions, other.nestedAssertions) ||
           !areSetEncodingsCompatible(slot, other))
       );
     })
@@ -590,6 +621,32 @@ const assertCompatibleEncoding = (
       "Set operation operands must have compatible encoded projections"
     );
   }
+};
+
+const coveredMarkers = (
+  plan: ProjectionPlan,
+  assertedValues: ReadonlyMap<string, string>
+) => {
+  const required = new Set<string>();
+  const assertedMarkers = new Map<string, string>();
+
+  for (const { alias, slot } of plan.columns) {
+    const opposite = assertedValues.get(alias);
+
+    for (const [index, marker] of (slot.markers ?? []).entries()) {
+      if (opposite !== undefined && index < (slot.assertionMarkerCount ?? 0)) {
+        assertedMarkers.set(marker, opposite);
+      } else {
+        required.add(marker);
+      }
+    }
+  }
+
+  for (const marker of required) {
+    assertedMarkers.delete(marker);
+  }
+
+  return assertedMarkers;
 };
 
 const omittableSetMarkers = (plan: ProjectionPlan, other: ProjectionPlan) => {
@@ -641,25 +698,8 @@ const omittableSetMarkers = (plan: ProjectionPlan, other: ProjectionPlan) => {
     markers.set(column.alias, opposite.alias);
   }
 
-  const required = new Set<string>();
-  const assertedMarkers = new Map<string, string>();
-
-  for (const { alias, slot } of plan.columns) {
-    const opposite = assertedValues.get(alias);
-
-    for (const [index, marker] of (slot.markers ?? []).entries()) {
-      if (opposite !== undefined && index < (slot.assertionMarkerCount ?? 0)) {
-        assertedMarkers.set(marker, opposite);
-      } else {
-        required.add(marker);
-      }
-    }
-  }
-
-  for (const [marker, opposite] of assertedMarkers) {
-    if (!required.has(marker)) {
-      markers.set(marker, opposite);
-    }
+  for (const [marker, opposite] of coveredMarkers(plan, assertedValues)) {
+    markers.set(marker, opposite);
   }
 
   return markers;
