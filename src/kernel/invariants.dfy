@@ -102,6 +102,16 @@ lemma projectionAlias_ensures(index: int)
   }
 }
 
+function castLayout(): seq<string>
+{
+  ["CAST(", "operand", " AS ", "target", ")"]
+}
+
+lemma castLayout_ensures()
+  ensures (castLayout() == ["CAST(", "operand", " AS ", "target", ")"])
+{
+}
+
 function supportsClause(dialect: string, clause: string): bool
 {
   if ((clause == "insertReturning") || (clause == "deleteReturning")) then
@@ -346,4 +356,61 @@ method quoteWithDoubledDelimiter(value: string, delimiter: string) returns (res:
   }
   assert value[..|value|] == value;
   return (escaped + delimiter);
+}
+
+lemma BindValuesConcat(left: seq<SqlToken>, right: seq<SqlToken>)
+  ensures BindValues(left + right) == BindValues(left) + BindValues(right)
+  decreases |right|
+{
+  if |right| != 0 {
+    var prefix := right[..|right| - 1];
+    assert (left + right)[..|left + right| - 1] == left + prefix;
+    assert (left + right)[|left + right| - 1] == right[|right| - 1];
+    BindValuesConcat(left, prefix);
+    match right[|right| - 1]
+      case bind(value) =>
+        assert BindValues(left + right) == BindValues(left + prefix) + [value];
+        assert BindValues(right) == BindValues(prefix) + [value];
+      case text(_) =>
+        assert BindValues(left + right) == BindValues(left + prefix);
+        assert BindValues(right) == BindValues(prefix);
+  } else {
+    assert right == [];
+    assert left + right == left;
+    assert BindValues(right) == [];
+  }
+}
+
+lemma CastPreservesBindOrder(before: seq<SqlToken>, operand: seq<SqlToken>, target: seq<SqlToken>, after: seq<SqlToken>)
+  ensures BindValues(before + [text("CAST(")] + operand + [text(" AS ")] + target + [text(")")] + after)
+    == BindValues(before) + BindValues(operand) + BindValues(target) + BindValues(after)
+{
+  var start := before + [text("CAST(")];
+  var separator := start + operand + [text(" AS ")];
+  var end := separator + target + [text(")")];
+  BindValuesConcat(before, [text("CAST(")]);
+  BindValuesConcat(start, operand);
+  BindValuesConcat(start + operand, [text(" AS ")]);
+  BindValuesConcat(separator, target);
+  BindValuesConcat(separator + target, [text(")")]);
+  BindValuesConcat(end, after);
+}
+
+method RenderCastTokens(
+    before: seq<SqlToken>, operand: seq<SqlToken>, target: seq<SqlToken>,
+    after: seq<SqlToken>, numbered: bool
+) returns (res: RenderedTokens)
+  ensures res.params == BindValues(before) + BindValues(operand) + BindValues(target) + BindValues(after)
+  ensures res.sql == RenderSql(
+    before + [text(castLayout()[0])] + operand + [text(castLayout()[2])] + target + [text(castLayout()[4])] + after,
+    numbered
+  )
+{
+  castLayout_ensures();
+  var layout := castLayout();
+  CastPreservesBindOrder(before, operand, target, after);
+  res := renderTokens(
+    before + [text(layout[0])] + operand + [text(layout[2])] + target + [text(layout[4])] + after,
+    numbered
+  );
 }

@@ -3,7 +3,46 @@ import { Statement } from "effect/sql";
 
 import type { Statement as QueryStatement } from "./kernel/ast.ts";
 import { renderStatement } from "./kernel/compile.ts";
-import type { CompileTarget, SqlDialect } from "./kernel/compile.ts";
+import type {
+  CompilerToken,
+  CompileTarget,
+  SqlDialect,
+} from "./kernel/compile.ts";
+
+const appendToken = (
+  segments: Statement.Segment[],
+  token: CompilerToken<Statement.Fragment>
+) => {
+  switch (token.kind) {
+    case "text": {
+      segments.push(Statement.literal(token.text));
+      break;
+    }
+
+    case "bind": {
+      segments.push(Statement.parameter(token.value));
+      break;
+    }
+
+    case "identifier": {
+      segments.push(Statement.identifier(token.name));
+      break;
+    }
+
+    case "raw": {
+      for (const segment of token.value.segments) {
+        segments.push(segment);
+      }
+
+      break;
+    }
+
+    default: {
+      const unhandled: never = token;
+      throw new TypeError(`Unexpected SQL token: ${String(unhandled)}`);
+    }
+  }
+};
 
 export const toStatementFragment = (
   query: QueryStatement<Statement.Fragment>,
@@ -11,37 +50,22 @@ export const toStatementFragment = (
 ) => {
   const segments: Statement.Segment[] = [];
 
-  renderStatement(target, query, (token) => {
-    switch (token.kind) {
-      case "text": {
-        segments.push(Statement.literal(token.text));
-        break;
+  renderStatement(
+    target,
+    query,
+    (token) => {
+      appendToken(segments, token);
+    },
+    (read, column) => {
+      const operand: Statement.Segment[] = [];
+
+      for (const token of column) {
+        appendToken(operand, token);
       }
 
-      case "bind": {
-        segments.push(Statement.parameter(token.value));
-        break;
-      }
-
-      case "identifier": {
-        segments.push(Statement.identifier(token.name));
-        break;
-      }
-
-      case "raw": {
-        for (const segment of token.value.segments) {
-          segments.push(segment);
-        }
-
-        break;
-      }
-
-      default: {
-        const unhandled: never = token;
-        throw new TypeError(`Unexpected SQL token: ${String(unhandled)}`);
-      }
+      return read(Statement.fragment(Object.freeze(operand)));
     }
-  });
+  );
 
   return Statement.fragment(Object.freeze(segments));
 };

@@ -18,14 +18,17 @@ import {
   hasGeneratedStorage,
   resolveSqlType,
 } from "./ddl-invariants.ts";
+import type { DialectSource, MissingSourceDialect } from "./dialect.ts";
 import type { QualifiedName } from "./kernel/ast.ts";
 import type { SqlDialect } from "./kernel/compile.ts";
 import { isValidSqlIdentifier } from "./kernel/invariants.ts";
 import { defineSqlType, renderSqlType } from "./sql-type.ts";
 import type {
   FrozenSqlType,
+  IncompatibleBinding,
   SqlTypeDeclaration,
   SqlTypeDescriptor,
+  SqlTypeUsage,
 } from "./sql-type.ts";
 
 type KeyOf<Fields> = Extract<keyof Fields, string | number>;
@@ -64,6 +67,9 @@ export interface Column<
   IsNullable extends boolean = Nullable<Field["Encoded"]>,
   SchemaName extends QualifiedName["schema"] = TableSchema<Name>,
   MissingDialects = unknown,
+  Native extends SqlTypeDeclaration | undefined =
+    | SqlTypeDeclaration
+    | undefined,
 > {
   readonly [ColumnTypeId]: SchemaName;
   readonly [MissingSqlTypeDialects]?: MissingDialects;
@@ -73,7 +79,7 @@ export interface Column<
   readonly schema: Field;
   readonly nullable: IsNullable;
   readonly sqlType: SqlTypes;
-  readonly nativeType?: SqlTypeDeclaration;
+  readonly nativeType?: Native;
   readonly default?: string;
   readonly generated: boolean;
   readonly autoIncrement?: true;
@@ -93,7 +99,8 @@ type Columns<
     Fields[Key],
     Nullable<Fields[Key]["Encoded"]>,
     TableSchema<Name>,
-    MissingSettingDialects<NativeColumnSetting<Options, `${Key}`>>
+    MissingSettingDialects<NativeColumnSetting<Options, `${Key}`>>,
+    DeclaredNativeType<NativeColumnSetting<Options, `${Key}`>>
   > & {
     readonly name: ColumnSetting<Options, Key> extends {
       readonly name: infer PhysicalName extends string;
@@ -186,6 +193,12 @@ type DeclaredNativeMetadata<Setting> = Setting extends {
     }
   : unknown;
 
+type DeclaredNativeType<Setting> = Setting extends {
+  readonly nativeType: infer Declaration extends SqlTypeDeclaration;
+}
+  ? FrozenSqlType<Declaration>
+  : undefined;
+
 export type MissingColumnDialect<C> = C extends Column
   ? | Extract<C[typeof MissingSqlTypeDialects], SqlDialect>
     | {
@@ -266,7 +279,25 @@ type ColumnSetting<Options, Key extends string | number> = Options extends {
     : undefined
   : undefined;
 
-type ColumnOptionsCheck<Fields, Options> = Options extends {
+type EncodedField<Fields, Key extends PropertyKey> = Fields extends unknown
+  ? OptionValue<
+      SettingsByColumnKey<Fields>,
+      `${Extract<Key, string | number>}`
+    > extends infer Field
+    ? Field extends Schema.Constraint
+      ? Field["Encoded"]
+      : never
+    : never
+  : never;
+
+type IncompatibleNativeBinding<Setting, Encoded> = {
+  [D in SqlDialect]: IncompatibleBinding<
+    OptionValue<OptionValue<Setting, "nativeType">, D>,
+    Encoded
+  >;
+}[SqlDialect];
+
+type ColumnOptionsCheck<Fields, Options, Encodings = Fields> = Options extends {
   readonly columns: infer Settings;
 }
   ? string extends keyof Settings
@@ -274,9 +305,12 @@ type ColumnOptionsCheck<Fields, Options> = Options extends {
     :
           | Exclude<keyof Settings, KeyOf<Fields> | ColumnKey<Fields>>
           | {
-              [Key in keyof Settings]-?: ConflictingSqlTypeDialects<
-                Settings[Key]
-              >;
+              [Key in keyof Settings]-?:
+                | ConflictingSqlTypeDialects<Settings[Key]>
+                | IncompatibleNativeBinding<
+                    Settings[Key],
+                    EncodedField<Encodings, Key>
+                  >;
             }[keyof Settings] extends never
       ? unknown
       : never
@@ -306,7 +340,9 @@ export type RowSchema = Schema.Constraint & {
   readonly fields: Schema.Struct.Fields;
 };
 
-export interface TableSource {
+export interface TableSource<
+  D extends SqlDialect = SqlDialect,
+> extends DialectSource<D> {
   readonly [TableTypeId]: true;
   readonly alias?: string;
   readonly c: Readonly<Record<string, Column>>;
@@ -325,19 +361,27 @@ export const isTableSource = (value: unknown): value is TableSource =>
 
 type AliasedColumns<Source extends TableSource, Alias extends string> = {
   readonly [Key in keyof Source["c"]]: Source["c"][Key] extends Column
-    ? Column<
-        { readonly name: Alias },
-        Source["c"][Key]["key"],
-        Source["c"][Key]["schema"],
-        Source["c"][Key]["nullable"]
-      >
+    ? AliasedColumn<Source["c"][Key], Alias>
     : never;
 };
+
+export type AliasedColumn<C extends Column, Alias extends string> = Column<
+  { readonly name: Alias },
+  C["key"],
+  C["schema"],
+  C["nullable"],
+  undefined,
+  MissingColumnDialect<C>,
+  C["nativeType"]
+> &
+  (C extends { readonly nativeType: SqlTypeDeclaration }
+    ? Pick<C, "nativeType">
+    : unknown);
 
 interface AliasedTable<
   Source extends TableSource,
   Alias extends string,
-> extends TableSource {
+> extends TableSource<Exclude<SqlDialect, MissingSourceDialect<Source>>> {
   readonly alias: Alias;
   readonly name: Alias;
   readonly c: AliasedColumns<Source, Alias>;
@@ -403,6 +447,11 @@ type ModelTableFields<M extends ModelInput> = ModelColumns<
   ModelVariant<"update", M>
 >;
 
+type ModelVariantFields<M extends ModelInput> =
+  | ModelSelect<M>["fields"]
+  | ModelVariant<"insert", M>["fields"]
+  | ModelVariant<"update", M>["fields"];
+
 function resolveName<const Name extends TableName>(
   name: Name
 ): ResolvedName<Name>;
@@ -420,7 +469,8 @@ export const projectionColumn = (
   source: string,
   key: string,
   name: string,
-  schema: Schema.Constraint
+  schema: Schema.Constraint,
+  native?: SqlTypeUsage
 ) => {
   const storage = inferColumnStorage(schema.ast);
 
@@ -431,7 +481,8 @@ export const projectionColumn = (
     name,
     nullable: storage.nullable,
     schema,
-    sqlType: storage.sqlType,
+    nativeType: native?.declaration,
+    sqlType: native?.sqlType ?? storage.sqlType,
     table: Object.freeze({ name: source }),
   });
 };
@@ -716,7 +767,17 @@ export interface DefinedTable<
   Insert extends RowSchema,
   Update extends RowSchema,
   Options,
-> extends Omit<TableSource, "alias"> {
+> extends Omit<
+  TableSource<
+    Exclude<
+      SqlDialect,
+      MissingColumnDialect<
+        Columns<Name, Fields, Options>[keyof Columns<Name, Fields, Options>]
+      >
+    >
+  >,
+  "alias"
+> {
   readonly c: Columns<Name, Fields, Options>;
   readonly constraints: TableConstraints<ColumnKey<Fields>>;
   readonly identifier: Name;
@@ -1049,7 +1110,12 @@ const tableFactory = (naming?: ColumnNaming) => {
   >(
     name: Name,
     model: M,
-    options: Options & ColumnOptionsCheck<ModelTableFields<M>, NoInfer<Options>>
+    options: Options &
+      ColumnOptionsCheck<
+        ModelTableFields<M>,
+        NoInfer<Options>,
+        ModelVariantFields<M>
+      >
   ): ModelTable<Name, M, Options>;
 
   function fromModel<
@@ -1063,7 +1129,12 @@ const tableFactory = (naming?: ColumnNaming) => {
   >(
     name: Name,
     model: M,
-    options: Options & ColumnOptionsCheck<ModelTableFields<M>, NoInfer<Options>>
+    options: Options &
+      ColumnOptionsCheck<
+        ModelTableFields<M>,
+        NoInfer<Options>,
+        ModelVariantFields<M>
+      >
   ): ModelTable<Name, M, Options>;
 
   function fromModel<const Name extends TableName, M extends ModelInput>(
