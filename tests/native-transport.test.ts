@@ -9,6 +9,7 @@ import {
   bind,
   cast,
   deleteFrom,
+  desc,
   defineSqlType,
   eq,
   findByGroup,
@@ -19,6 +20,7 @@ import {
   max,
   min,
   multiset,
+  raw,
   select,
   Table,
   update,
@@ -411,3 +413,43 @@ test("evaluates SQLite native read inputs once across result boundaries", async 
   ]);
   expect(calls).toBe(4);
 });
+
+testDatabase(
+  "preserves positional ORDER BY across native reads",
+  sqliteLayer,
+  Effect.gen(function* testPositionalOrder() {
+    const sql = yield* SqlClient.SqlClient;
+    const nativeType = defineSqlType({
+      sqlite: { name: "INTEGER", read: (column) => column },
+    });
+    const values = Table.fromSchema(
+      "sample",
+      Schema.Struct({ x: Schema.Int }),
+      {
+        columns: { x: { nativeType } },
+      }
+    );
+
+    yield* sql`CREATE TABLE sample (x INTEGER)`;
+    yield* sql`INSERT INTO sample VALUES (2), (1), (3)`;
+
+    const query = from(values);
+    expect(yield* query.orderBy(literal("1")).limit(1)).toEqual([{ x: 1 }]);
+
+    const projected = query.select({
+      fixed: raw(Schema.Int, literal("0")),
+      x: values.c.x,
+    });
+    expect(yield* projected.orderBy(desc(literal(" ((2)) "))).limit(1)).toEqual(
+      [{ fixed: 0, x: 3 }]
+    );
+
+    const invalid = query.orderBy(literal("x + 0"), literal("2"));
+    expect(Exit.isFailure(yield* Effect.exit(invalid))).toBe(true);
+
+    const parameter = sql`${1}`;
+    expect(yield* query.orderBy(parameter, desc(values.c.x)).limit(1)).toEqual([
+      { x: 3 },
+    ]);
+  })
+);
