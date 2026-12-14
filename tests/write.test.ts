@@ -320,6 +320,39 @@ test("accepts repeated $notNull on the write target in WHERE and RETURNING", () 
   ).toEqual(Exit.succeed([{ note: "remove" }]));
 });
 
+test("fails decoding a null RETURNING column asserted with $notNull", () => {
+  using database = new Database(":memory:");
+  database.run("CREATE TABLE notes (note TEXT)");
+
+  const query = insertInto(notes)
+    .values({ note: null })
+    .returning({ note: $notNull(notes.c.note) });
+
+  expect(
+    Effect.runSync(
+      Effect.flip(
+        Effect.provideService(query, SqlClient.SqlClient, makeClient(database))
+      )
+    )._tag
+  ).toBe("SchemaError");
+});
+
+test("rejects a copy of an asserted column in RETURNING", () => {
+  const query = deleteFrom(notes).returning({
+    note: { ...$notNull(notes.c.note) },
+  });
+
+  const run = query
+    .compile("sqlite")
+    .pipe(
+      Effect.catchTag("WriteInputError", (failure) =>
+        Effect.succeed(failure._tag)
+      )
+    );
+
+  expect(Effect.runSyncExit(run)).toEqual(Exit.succeed("WriteInputError"));
+});
+
 test("catches a WHERE scope error before executing a write", () => {
   using database = new Database(":memory:");
   setupUsers(database);
