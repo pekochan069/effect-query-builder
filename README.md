@@ -98,6 +98,8 @@ Use `.findOne()`, `.findOneOption()`, `.findNonEmpty()`, or `.stream()` to chang
 
 Import `$notNull` from the package root to assert that a selected column has a value. For example, `.select({ title: $notNull(posts.c.title) })` excludes `null` from the result type even after a left join. The SQL stays the same. A SQL `NULL`, including one from a missing joined row, fails decoding with a `SchemaError`. Use `.where(isNotNull(posts.c.title))` to filter those rows out.
 
+Set operations use one decoder for all rows. Apply matching `$notNull` assertions to corresponding columns on both sides. `INSERT SELECT` bypasses result decoding, so `$notNull` leaves its SQL nullability checks in place.
+
 On PostgreSQL and MySQL 8.4, use `.forUpdate()` or `.forShare()` inside a transaction. By default the query waits for conflicting locks. Add `.nowait()` to fail immediately or `.skipLocked()` to skip locked rows. For example, `from(posts).orderBy(posts.c.id).limit(1).forUpdate().skipLocked()` selects the first available post. PostgreSQL rejects row locks with `DISTINCT`, `DISTINCT ON`, `GROUP BY`, or `HAVING`.
 
 SQLite `RIGHT JOIN` and `FULL OUTER JOIN` require version 3.39 or later. [SQLite 3.39 release notes](https://sqlite.org/releaselog/3_39_0.html)
