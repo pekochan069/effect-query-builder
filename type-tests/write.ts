@@ -353,3 +353,48 @@ export const rejectedWrites = () => {
       return { count };
     });
 };
+
+const direct = from(shadow).select({ ...shadow.c, id: $notNull(shadow.c.id) });
+const unionOuter = direct.unionAll(assertedOuter);
+const unionDerived = from(direct.union(unionOuter).as("combined"));
+
+const unionCte = withCte("combined", unionOuter).from(
+  ({ combined }) => combined
+);
+
+const unionEncoded = from(shadow)
+  .select({ ...shadow.c, label: $notNull(shadow.c.label) })
+  .union(
+    from(nullableSource).select({
+      ...nullableSource.c,
+      label: $notNull(nullableSource.c.label),
+    })
+  );
+
+export type RejectUnionOuter = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof unionOuter>>[0],
+    never
+  >
+>;
+
+export type RejectUnionDerived = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof unionDerived>>[0],
+    never
+  >
+>;
+
+export type RejectUnionCte = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof unionCte>>[0],
+    never
+  >
+>;
+
+export type RejectUnionEncoded = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof unionEncoded>>[0],
+    never
+  >
+>;

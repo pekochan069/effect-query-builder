@@ -1040,3 +1040,45 @@ test("INSERT SELECT rejects a nullable joined field even with $notNull", () => {
     },
   });
 });
+
+test("INSERT SELECT checks nullable fields from either UNION operand", () => {
+  const target = Table.fromSchema("target", Schema.Struct({ id: Schema.Int }));
+
+  const optional = Table.fromSchema(
+    "optional",
+    Schema.Struct({ id: Schema.NullOr(Schema.Int) })
+  );
+
+  const other = alias(target, "other");
+  const direct = from(target).select({ id: $notNull(target.c.id) });
+
+  const joined = from(target)
+    .leftJoin(other, eq(other.c.id, 0))
+    .select({ id: $notNull(other.c.id) });
+
+  const encoded = from(optional).select({ id: $notNull(optional.c.id) });
+
+  expect(
+    Effect.runSync(
+      insertInto(target).fromSelect(direct.unionAll(direct)).compile("pg")
+    ).sql
+  ).toContain("UNION ALL");
+
+  for (const source of [
+    direct.unionAll(joined),
+    joined.unionAll(direct),
+    direct.union(encoded),
+    from(direct.union(direct.unionAll(joined)).as("combined")),
+  ]) {
+    const query = insertInto(target).fromSelect(
+      cast<typeof source, never>(source)
+    );
+
+    expect(Effect.runSync(Effect.result(query.compile("pg")))).toMatchObject({
+      failure: {
+        _tag: "WriteInputError",
+        message: "INSERT SELECT cannot write nullable projection id",
+      },
+    });
+  }
+});
