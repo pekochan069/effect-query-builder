@@ -772,7 +772,7 @@ const orderPosition = (expression: SqlExpression) => {
     text = text.slice(1, -1).trim();
   }
 
-  return /^[+-]?\d+$/u.test(text) ? { position: Number(text) } : {};
+  return /^\d+$/u.test(text) ? { position: Number(text) } : {};
 };
 
 const checkInput = (
