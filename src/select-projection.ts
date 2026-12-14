@@ -11,6 +11,7 @@ import type { Types } from "effect";
 import { forEach, map } from "effect/Effect";
 import type { SqlConnection, Statement } from "effect/sql";
 
+import { inferColumnStorage } from "./column-storage.ts";
 import {
   assertsNotNull,
   expressionSqlFamily,
@@ -457,7 +458,7 @@ const normalizeNumbers = (
   return mapped ?? row;
 };
 
-export const withNumericSetTransport: (
+const withNumericSetTransport: (
   plan: ProjectionPlan,
   operands: readonly ProjectionPlan[]
 ) => ProjectionPlan = (plan, operands) => {
@@ -505,6 +506,47 @@ export const withNumericSetTransport: (
               resultSchema: numericResultSchema(field.schema),
             }
           : field,
+      ])
+    ),
+  };
+};
+
+export const withSetProjection = (
+  plan: ProjectionPlan,
+  sets: readonly {
+    readonly operand: { readonly plan: ProjectionPlan };
+    readonly operator: NonNullable<
+      SelectStatement<Statement.Fragment>["sets"]
+    >[number]["operator"];
+  }[]
+) => {
+  const result = withNumericSetTransport(
+    plan,
+    sets.map(({ operand }) => operand.plan)
+  );
+
+  const nullableKeys = new Set<string>();
+
+  for (const { operand, operator } of sets) {
+    if (operator === "UNION" || operator === "UNION ALL") {
+      for (const [key, field] of Object.entries(operand.plan.fields)) {
+        if (field.nullable || inferColumnStorage(field.schema.ast).nullable) {
+          nullableKeys.add(key);
+        }
+      }
+    }
+  }
+
+  if (nullableKeys.size === 0) {
+    return result;
+  }
+
+  return {
+    ...result,
+    fields: Object.fromEntries(
+      Object.entries(result.fields).map(([key, field]) => [
+        key,
+        nullableKeys.has(key) ? { ...field, nullable: true } : field,
       ])
     ),
   };

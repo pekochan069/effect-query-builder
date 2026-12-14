@@ -81,9 +81,13 @@ export type FieldSchema<
   ? ScalarFields<P>[Key]["schema"]
   : never;
 
-export type ScalarEncoded<P, Key extends ScalarKey<P>, N extends string> =
-  | FieldSchema<P, Key>["Encoded"]
-  | (true extends IsOuter<ScalarFields<P>[Key], N> ? null : never);
+export type NullableKeys<P, N extends string> = {
+  [K in ScalarKey<P>]: null extends FieldSchema<P, K>["Encoded"]
+    ? K
+    : true extends IsOuter<ScalarFields<P>[K], N>
+      ? K
+      : never;
+}[ScalarKey<P>];
 
 export type ScalarNativeType<
   P,
@@ -132,12 +136,13 @@ type ProjectedSchema<
   P,
   Key extends ScalarKey<P>,
   Row,
-  N extends string = never,
+  NullKeys extends string = never,
 > = Schema.Constraint &
   ProjectedSqlValue<FieldSqlValue<P, Key>> & {
     readonly Type: FieldValue<Row, Key> | (null extends Row ? null : never);
     readonly Encoded:
-      | ScalarEncoded<P, Key, N>
+      | FieldSchema<P, Key>["Encoded"]
+      | (Key extends NullKeys ? null : never)
       | (null extends Row | FieldValue<Row, Key> ? null : never);
     readonly DecodingServices: FieldSchema<P, Key>["DecodingServices"];
     readonly EncodingServices: FieldSchema<P, Key>["EncodingServices"];
@@ -190,14 +195,14 @@ export type DerivedSelection<
   Row,
   R,
   D extends SqlDialect,
-  N extends string,
+  NullKeys extends string,
 > = DerivedSource<
   Name,
   {
     readonly [K in ScalarKey<P>]: Column<
       { readonly name: Name },
       K,
-      ProjectedSchema<P, K, Row, N>,
+      ProjectedSchema<P, K, Row, NullKeys>,
       boolean,
       undefined,
       Exclude<SqlDialect, ExpressionDialect<ScalarFields<P>[K]>>,

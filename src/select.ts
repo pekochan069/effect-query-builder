@@ -56,7 +56,7 @@ import {
   alignSetProjection,
   nestedRowSchema,
   planProjection,
-  withNumericSetTransport,
+  withSetProjection,
 } from "./select-projection.ts";
 import type {
   DecodeServices,
@@ -74,6 +74,7 @@ import {
 } from "./select-source.ts";
 import type {
   DerivedSelection,
+  NullableKeys,
   ProjectionNeedsRead,
   ScalarKey,
   ScalarNativeType,
@@ -249,7 +250,7 @@ interface QuerySnapshot<
   S extends Scope = Scope,
   N extends string = string,
 > {
-  readonly nullableSources?: N;
+  readonly nullableKeys?: N;
   readonly plan: ProjectionPlan;
   readonly ast: SelectAst;
   readonly selection: P;
@@ -280,8 +281,8 @@ type CheckOperand<Q extends QueryOperand, D extends SqlDialect> = CheckDialect<
   D & NoInfer<OperandDialect<Q>>
 >;
 
-export type OperandNulls<Q extends QueryOperand> = NonNullable<
-  ReturnType<Q[typeof QueryTypeId]>["nullableSources"]
+export type OperandNullableKeys<Q extends QueryOperand> = NonNullable<
+  ReturnType<Q[typeof QueryTypeId]>["nullableKeys"]
 >;
 
 type OperandSource<
@@ -293,7 +294,7 @@ type OperandSource<
   OperandRow<Q>,
   Exclude<Effect.Services<Q>, SqlClient.SqlClient>,
   OperandDialect<Q>,
-  OperandNulls<Q>
+  OperandNullableKeys<Q>
 > &
   ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>> &
   DialectSensitive<NeedsDialectSensitivity<ReturnType<Q[typeof QueryTypeId]>>>;
@@ -303,6 +304,14 @@ type SetOperand<Q extends QueryOperand, Row> = Q &
 
 export type LockState = "unlocked" | "locked" | "nonblocking";
 
+type CompoundState = false | { readonly nullableKeys: string };
+
+type ResultNullableKeys<P, N extends string, Compound extends CompoundState> =
+  | NullableKeys<P, N>
+  | (Compound extends { readonly nullableKeys: infer K extends string }
+      ? K
+      : never);
+
 type SelectBuilder<
   S extends Scope,
   P extends Selection,
@@ -310,11 +319,11 @@ type SelectBuilder<
   D extends SqlDialect,
   Override,
   C extends Scope,
-  Compound extends boolean,
+  Compound extends CompoundState,
   Lock extends LockState,
-> = Compound extends true
-  ? SelectResult<S, P, N, D, Override, C, Compound, Lock>
-  : SelectQuery<S, P, N, D, Override, C, Lock>;
+> = Compound extends false
+  ? SelectQuery<S, P, N, D, Override, C, Lock>
+  : SelectResult<S, P, N, D, Override, C, Compound, Lock>;
 
 interface SelectResult<
   S extends Scope,
@@ -323,7 +332,7 @@ interface SelectResult<
   D extends SqlDialect,
   Override,
   C extends Scope,
-  Compound extends boolean,
+  Compound extends CompoundState,
   Lock extends LockState,
 >
   extends
@@ -336,7 +345,11 @@ interface SelectResult<
   readonly segments: RequiresSelectDialect<P, D, S> extends true
     ? unknown
     : Statement.Fragment["segments"];
-  readonly [QueryTypeId]: () => QuerySnapshot<P, S, N> &
+  readonly [QueryTypeId]: () => QuerySnapshot<
+    P,
+    S,
+    ResultNullableKeys<P, N, Compound>
+  > &
     ExplicitDialect<NestedSelect<P, S>> &
     DialectSensitive<QuerySensitivity<P, S>>;
   readonly as: <const Name extends string>(
@@ -347,7 +360,7 @@ interface SelectResult<
     Result<P, N, Override>,
     DecodeServices<P>,
     D & SelectionDialect<P>,
-    N
+    ResultNullableKeys<P, N, Compound>
   > &
     ExplicitDialect<NestedSelect<P, S>> &
     DialectSensitive<QuerySensitivity<P, S>>;
@@ -387,7 +400,11 @@ interface SelectResult<
     D & OperandDialect<Q>,
     Override,
     C,
-    true,
+    {
+      readonly nullableKeys:
+        | ResultNullableKeys<P, N, Compound>
+        | OperandNullableKeys<Q>;
+    },
     Lock
   >;
   readonly unionAll: <Q extends QueryOperand>(
@@ -401,7 +418,11 @@ interface SelectResult<
     D & OperandDialect<Q>,
     Override,
     C,
-    true,
+    {
+      readonly nullableKeys:
+        | ResultNullableKeys<P, N, Compound>
+        | OperandNullableKeys<Q>;
+    },
     Lock
   >;
   readonly intersect: <Q extends QueryOperand>(
@@ -415,7 +436,7 @@ interface SelectResult<
     D & OperandDialect<Q>,
     Override,
     C,
-    true,
+    { readonly nullableKeys: ResultNullableKeys<P, N, Compound> },
     Lock
   >;
   readonly except: <Q extends QueryOperand>(
@@ -429,7 +450,7 @@ interface SelectResult<
     D & OperandDialect<Q>,
     Override,
     C,
-    true,
+    { readonly nullableKeys: ResultNullableKeys<P, N, Compound> },
     Lock
   >;
   readonly $if: <Next extends LockState>(
@@ -1295,10 +1316,7 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
       );
 
       this.#planCache = isCompoundSelect(sets.length)
-        ? withNumericSetTransport(
-            plan,
-            sets.map(({ operand }) => operand.plan)
-          )
+        ? withSetProjection(plan, sets)
         : plan;
     }
 
