@@ -301,7 +301,7 @@ type OperandSource<
 type SetOperand<Q extends QueryOperand, Row> = Q &
   (Types.Equals<OperandRow<Q>, Row> extends true ? unknown : never);
 
-type LockState = "unlocked" | "locked" | "nonblocking";
+export type LockState = "unlocked" | "locked" | "nonblocking";
 
 type SelectBuilder<
   S extends Scope,

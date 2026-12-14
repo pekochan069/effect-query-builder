@@ -63,7 +63,7 @@ export type { Expression, Ordering } from "./expression.ts";
 
 export { select } from "./select.ts";
 
-export type { SelectQuery } from "./select.ts";
+export type { LockState, SelectQuery } from "./select.ts";
 
 export type { SqlDialect as SelectDialect } from "./kernel/compile.ts";
 
