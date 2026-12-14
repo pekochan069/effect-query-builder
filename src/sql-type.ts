@@ -56,10 +56,8 @@ export type IncompatibleBinding<Descriptor, Encoded> = Descriptor extends {
   ? IncompatibleBinder<Bind, Encoded>
   : never;
 
-type IncompatibleBinder<Bind, Encoded> = Bind extends (
-  value: infer Input
-) => infer _Output
-  ? [Exclude<Encoded, null>] extends [Input]
+type IncompatibleBinder<Bind, Encoded> = Bind extends (value: never) => void
+  ? Bind extends (value: Exclude<Encoded, null>) => void
     ? never
     : true
   : never;
