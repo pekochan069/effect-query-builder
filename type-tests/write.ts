@@ -1,4 +1,5 @@
 import {
+  $notNull,
   add,
   alias,
   deleteFrom,
@@ -118,6 +119,36 @@ const mariaDeleted = mysql.mariadb
 const pgFiltered = deleteFrom(accounts).where(pgOnly).returning();
 
 type Verify<Condition extends true> = Condition;
+
+const copyAccounts = insertInto(accounts);
+const assertedOuter = from(shadow)
+  .leftJoin(scoped, eq(shadow.c.id, scoped.c.id))
+  .select({ ...shadow.c, id: $notNull(scoped.c.id) });
+const assertedDerived = from(assertedOuter.as("derived"));
+const assertedCte = withCte("source", assertedOuter).from(
+  ({ source }) => source
+);
+
+export type RejectAssertedOuter = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof assertedOuter>>[0],
+    never
+  >
+>;
+
+export type RejectAssertedDerived = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof assertedDerived>>[0],
+    never
+  >
+>;
+
+export type RejectAssertedCte = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof assertedCte>>[0],
+    never
+  >
+>;
 
 type HasReturning<Q> = "returning" extends keyof Q ? true : false;
 
