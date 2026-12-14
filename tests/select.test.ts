@@ -1,7 +1,15 @@
 import { Database } from "bun:sqlite";
 import { expect, expectTypeOf, test } from "bun:test";
 
-import { Cause, Effect, Option, Result, Schema, Stream } from "effect";
+import {
+  Cause,
+  Effect,
+  Option,
+  Result,
+  Schema,
+  SchemaTransformation,
+  Stream,
+} from "effect";
 import { map } from "effect/Effect";
 import { Reactivity } from "effect/reactivity";
 import { Model } from "effect/schema";
@@ -841,4 +849,32 @@ test("UNION ALL rejects mismatched $notNull assertions through derived fields", 
       "Set operation operands must have compatible encoded projections"
     );
   }
+});
+
+test("$notNull rejects a non-null string decoded to null", () => {
+  using database = new Database(":memory:");
+  const sql = fixture(database);
+
+  const names = Table.fromSchema(
+    "people",
+    Schema.Struct({
+      display_name: Schema.String.pipe(
+        Schema.decodeTo(
+          Schema.Null,
+          SchemaTransformation.transform({
+            decode: () => null,
+            encode: () => "",
+          })
+        )
+      ),
+    })
+  );
+
+  const query = from(names).select({ value: $notNull(names.c.display_name) });
+
+  expect(
+    Effect.runSync(
+      Effect.provideService(Effect.result(query), SqlClient.SqlClient, sql)
+    )
+  ).toMatchObject({ failure: { _tag: "SchemaError" } });
 });
