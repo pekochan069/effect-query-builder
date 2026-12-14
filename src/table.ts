@@ -292,7 +292,7 @@ type EncodedField<Fields, Key extends PropertyKey> = Fields extends unknown
 
 type IncompatibleNativeBinding<Setting, Encoded> = {
   [D in SqlDialect]: IncompatibleBinding<
-    OptionValue<OptionValue<OptionValue<Setting, "nativeType">, D>, "bind">,
+    OptionValue<OptionValue<Setting, "nativeType">, D>,
     Encoded
   >;
 }[SqlDialect];

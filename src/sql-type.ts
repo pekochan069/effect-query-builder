@@ -50,7 +50,13 @@ export type DeclaredSqlTypeDialects<Native extends SqlTypeDeclaration> =
         : never;
     }[SqlDialect];
 
-export type IncompatibleBinding<Bind, Encoded> = Bind extends (
+export type IncompatibleBinding<Descriptor, Encoded> = Descriptor extends {
+  readonly bind?: infer Bind;
+}
+  ? IncompatibleBinder<Bind, Encoded>
+  : never;
+
+type IncompatibleBinder<Bind, Encoded> = Bind extends (
   value: infer Input
 ) => infer _Output
   ? [Exclude<Encoded, null>] extends [Input]

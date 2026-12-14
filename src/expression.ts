@@ -416,7 +416,7 @@ const expressionInput = (
 ): value is ExpressionInput =>
   isColumn(value) || isExpression(value) || Statement.isFragment(value);
 
-const toOperandNode: (value: Operand) => Node = (value) =>
+const toOperandNode: (value: Operand | Statement.Fragment) => Node = (value) =>
   expressionInput(value)
     ? toExpressionNode(value)
     : { kind: "parameter", value };
@@ -565,13 +565,9 @@ export function cast(
     )
   );
 
-  const operand = expressionInput(input)
-    ? toExpressionNode(input)
-    : toOperandNode(input);
-
   return makeExpression(
     mayBeNull(input) ? sqlNullOr(schema) : schema,
-    { kind: "cast", operand, native },
+    { kind: "cast", operand: toOperandNode(input), native },
     referencesOf([input])
   );
 }
@@ -657,7 +653,7 @@ type NativeColumn = Column & { readonly nativeType: SqlTypeDeclaration };
 
 type BindDialects<C extends NativeColumn> = {
   [D in DeclaredSqlTypeDialects<C["nativeType"]>]: IncompatibleBinding<
-    NonNullable<C["nativeType"][D]>["bind"],
+    C["nativeType"][D],
     C["schema"]["Encoded"]
   > extends never
     ? D

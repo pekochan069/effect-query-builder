@@ -105,11 +105,13 @@ const textBinding = defineSqlType({
 declare const optionalBinding: {
   sqlite: typeof textBinding.sqlite | typeof numeric.sqlite;
 };
+
 const uncertain = select({
   integer: cast("1", optionalBinding, Schema.Int),
 }).as("uncertain");
 
 const integer = cast("1", textBinding, Schema.Int);
+
 const results = select({
   integer,
   encodedText: cast("1", textBinding, Schema.NumberFromString),
