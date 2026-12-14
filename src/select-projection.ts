@@ -546,6 +546,9 @@ const withNumericSetTransport: (
   };
 };
 
+export const isNullableProjectionField = (field: ProjectionField) =>
+  field.nullable || inferColumnStorage(field.schema.ast).nullable;
+
 export const withSetProjection = (
   plan: ProjectionPlan,
   sets: readonly {
@@ -565,7 +568,7 @@ export const withSetProjection = (
   for (const { operand, operator } of sets) {
     if (operator === "UNION" || operator === "UNION ALL") {
       for (const [key, field] of Object.entries(operand.plan.fields)) {
-        if (field.nullable || inferColumnStorage(field.schema.ast).nullable) {
+        if (isNullableProjectionField(field)) {
           nullableKeys.add(key);
         }
       }

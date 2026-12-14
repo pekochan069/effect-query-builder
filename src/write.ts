@@ -29,7 +29,10 @@ import type {
 import type { CompileTarget, SqlDialect } from "./kernel/compile.ts";
 import { UnsupportedDialectClauseError } from "./kernel/errors.ts";
 import { compileStatement, toStatementFragment } from "./select-compiler.ts";
-import { planProjection } from "./select-projection.ts";
+import {
+  isNullableProjectionField,
+  planProjection,
+} from "./select-projection.ts";
 import type {
   DecodeServices,
   ProjectionPlan,
@@ -529,8 +532,7 @@ const insertSelect = (table: TableSource, query: QueryOperand) => {
         });
       }
 
-      const sourceNullable =
-        field.nullable || inferColumnStorage(field.schema.ast).nullable;
+      const sourceNullable = isNullableProjectionField(field);
 
       const targetNullable = inferColumnStorage(target.ast).nullable;
 
