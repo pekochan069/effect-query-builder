@@ -12,13 +12,14 @@ import { forEach, map } from "effect/Effect";
 import type { SqlConnection, Statement } from "effect/sql";
 
 import {
+  assertsNotNull,
   expressionSqlFamily,
   isExpression,
   numericResultSchema,
   numericTransportNumber,
   toExpressionNode,
 } from "./expression.ts";
-import type { Expression } from "./expression.ts";
+import type { Expression, NotNull } from "./expression.ts";
 import type {
   Expression as Node,
   JsonProjectionTransport,
@@ -62,13 +63,15 @@ type IsOuter<V, Nulls extends string> = V extends Source
           : true
         : false;
 
-type Value<V extends SelectionItem, Nulls extends string> =
-  | (V extends Source
-      ? Effect.Success<ReturnType<V["decodeRow"]>>
-      : V extends Column | Expression
-        ? V["schema"]["Type"]
-        : never)
-  | (IsOuter<V, Nulls> extends true ? null : never);
+type Value<V extends SelectionItem, Nulls extends string> = V extends Column &
+  NotNull
+  ? Exclude<V["schema"]["Type"], null>
+  : | (V extends Source
+        ? Effect.Success<ReturnType<V["decodeRow"]>>
+        : V extends Column | Expression
+          ? V["schema"]["Type"]
+          : never)
+    | (IsOuter<V, Nulls> extends true ? null : never);
 
 export type Selected<
   P extends Selection,
@@ -104,6 +107,21 @@ export interface ProjectionField {
   readonly nullable: boolean;
   readonly decode: Decode;
 }
+
+const decodeNonNull = Schema.decodeUnknownEffect(
+  Schema.Unknown.check(
+    Schema.makeFilter((value) => value !== null || "Expected a non-null column")
+  )
+);
+
+const requireValue: (field: ProjectionField) => ProjectionField = (field) => ({
+  ...field,
+  nullable: false,
+  decode: (row) =>
+    row[field.alias] === null
+      ? decodeNonNull(null)
+      : Effect.flatMap(field.decode(row), decodeNonNull),
+});
 
 export interface ProjectionPlan {
   readonly columns: Arr.NonEmptyReadonlyArray<
@@ -841,6 +859,13 @@ export const planProjection: (
       return projectTable(item, path);
     }
 
+    const projectField = (field: ProjectionField) => {
+      const projected = assertsNotNull(item) ? requireValue(field) : field;
+      fields.push([key, projected]);
+
+      return projected.decode;
+    };
+
     const source =
       isColumn(item) && Object.hasOwn(sources, item.table.name)
         ? sources[item.table.name]
@@ -884,10 +909,8 @@ export const planProjection: (
       });
 
       const mapping = new Map([[field.alias, alias], ...inputs]);
-      const projected = forwardField(field, mapping, marker);
-      fields.push([key, projected]);
 
-      return projected.decode;
+      return projectField(forwardField(field, mapping, marker));
     }
 
     const expressionCanBeNull =
@@ -911,19 +934,14 @@ export const planProjection: (
         ? Effect.succeed(null)
         : decodeValue(row[alias]);
 
-    fields.push([
-      key,
-      {
-        alias,
-        decode,
-        inputs: marker === undefined ? [alias] : [alias, marker],
-        native: node.native,
-        nullable: marker !== undefined || expressionCanBeNull,
-        schema: item.schema,
-      },
-    ]);
-
-    return decode;
+    return projectField({
+      alias,
+      decode,
+      inputs: marker === undefined ? [alias] : [alias, marker],
+      native: node.native,
+      nullable: marker !== undefined || expressionCanBeNull,
+      schema: item.schema,
+    });
   };
 
   const decode = isSource(selection)

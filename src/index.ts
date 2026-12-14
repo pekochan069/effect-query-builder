@@ -26,6 +26,7 @@ export type {
 export { from, jsonObject, multiset, withCte } from "./select.ts";
 
 export {
+  $notNull,
   add,
   and,
   asc,

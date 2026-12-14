@@ -358,6 +358,21 @@ export const setColumnResultSchema = (
   schema: Schema.Constraint
 ) => columnResultSchemas.set(column, schema);
 
+const NotNullTypeId = Symbol("effect-query-builder/NotNull");
+
+export interface NotNull {
+  readonly [NotNullTypeId]: true;
+}
+
+/** Require a non-null result for this selected column without changing the SQL. */
+export const $notNull: <C extends Column>(column: C) => C & NotNull = (
+  column
+) => Object.freeze({ ...column, [NotNullTypeId]: true as const });
+
+export const assertsNotNull = (
+  item: Column | Expression
+): item is Column & NotNull => Predicate.hasProperty(item, NotNullTypeId);
+
 export const isExpression = <Input>(
   value: Input
 ): value is Input & Expression =>

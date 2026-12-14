@@ -1,4 +1,5 @@
 import {
+  $notNull,
   alias,
   eq,
   from,
@@ -105,4 +106,21 @@ export type RejectsNarrowingUnknownKey = Check<
 
 export type RejectsAssertingBroaderRow = Check<
   Types.Equals<Parameters<typeof assertBroaderRow>, [never]>
+>;
+
+const required = base.leftJoin(managers, matchManager).select({
+  managerId: $notNull(employees.c.managerId),
+  manager: $notNull(managers.c.id),
+  optionalManager: managers.c.id,
+});
+
+export type RequiredColumns = Check<
+  Types.Equals<
+    Effect.Success<typeof required>,
+    readonly {
+      readonly managerId: number;
+      readonly manager: number;
+      readonly optionalManager: number | null;
+    }[]
+  >
 >;

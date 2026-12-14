@@ -9,6 +9,7 @@ import { SqlClient, SqlError, Statement } from "effect/sql";
 import type { SqlConnection } from "effect/sql";
 
 import {
+  $notNull,
   add,
   alias,
   count,
@@ -767,4 +768,28 @@ test("reports a typed SchemaError for invalid nested rows", () => {
   );
 
   expect(result).toMatchObject({ failure: { _tag: "SchemaError" } });
+});
+
+test("$notNull rejects SQL NULL before a nullable decoder can map it to None", () => {
+  using database = new Database(":memory:");
+  const sql = fixture(database);
+  const query = from(posts).select({ note: $notNull(posts.c.note) });
+
+  expect(query.compile("sqlite")).toEqual(
+    from(posts).select({ note: posts.c.note }).compile("sqlite")
+  );
+  expect(
+    Effect.runSync(
+      Effect.provideService(
+        query.where(eq(posts.c.id, 42)),
+        SqlClient.SqlClient,
+        sql
+      )
+    )
+  ).toEqual([{ note: Option.some("note") }]);
+  expect(
+    Effect.runSync(
+      Effect.provideService(Effect.result(query), SqlClient.SqlClient, sql)
+    )
+  ).toMatchObject({ failure: { _tag: "SchemaError" } });
 });
