@@ -282,3 +282,36 @@ export type SQLiteMethods = Check<
 export type LockDialects = Check<
   Types.Equals<Parameters<typeof nonblocking.compile>[0], "pg" | "mysql">
 >;
+
+declare const lockRows: boolean;
+
+const conditionalUpdate = pg
+  .from(documents)
+  .$if(lockRows, (query) => query.forUpdate());
+
+const conditionalShare = mysql
+  .from(documents)
+  .when(lockRows, (query) => query.forShare());
+
+const conditionalWait = pg
+  .from(documents)
+  .forShare()
+  .when(lockRows, (query) => query.nowait());
+
+export type ConditionalUpdateMethods = Check<
+  Types.Equals<AvailableLocks<typeof conditionalUpdate>, never>
+>;
+
+export type ConditionalShareMethods = Check<
+  Types.Equals<AvailableLocks<typeof conditionalShare>, never>
+>;
+
+export type ConditionalWaitMethods = Check<
+  Types.Equals<AvailableLocks<typeof conditionalWait>, never>
+>;
+
+pg.from(documents)
+  .when(lockRows, (query) => query.limit(1))
+  .forUpdate()
+  .$if(lockRows, (query) => query.offset(1))
+  .nowait();

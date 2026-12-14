@@ -424,18 +424,13 @@ interface SelectResult<
     true,
     Lock
   >;
-  readonly $if: (
+  readonly $if: <Next extends LockState>(
     condition: boolean,
     apply: (
       query: SelectBuilder<S, P, N, D, Override, C, Compound, Lock>
-    ) => SelectBuilder<S, P, N, D, Override, C, Compound, Lock>
-  ) => SelectBuilder<S, P, N, D, Override, C, Compound, Lock>;
-  readonly when: (
-    condition: boolean,
-    apply: (
-      query: SelectBuilder<S, P, N, D, Override, C, Compound, Lock>
-    ) => SelectBuilder<S, P, N, D, Override, C, Compound, Lock>
-  ) => SelectBuilder<S, P, N, D, Override, C, Compound, Lock>;
+    ) => SelectBuilder<S, P, N, D, Override, C, Compound, Next>
+  ) => SelectBuilder<S, P, N, D, Override, C, Compound, Lock | Next>;
+  readonly when: SelectResult<S, P, N, D, Override, C, Compound, Lock>["$if"];
   readonly $narrow: <T extends Partial<NonNullable<Result<P, N, Override>>>>(
     ...check: Exclude<
       keyof T,
