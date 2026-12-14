@@ -337,3 +337,16 @@ acceptDocumentQuery(pg.from(documents).forUpdate());
 export type PublicLockStates = Check<
   Types.Equals<LockState, "unlocked" | "locked" | "nonblocking">
 >;
+
+const unlockedDocument = pg.from(documents);
+const lockedDocument = unlockedDocument.forUpdate();
+
+type RejectsAssignment<From, To> = From extends To ? false : true;
+
+export type LegacyLockStateCannotNarrow = Check<
+  RejectsAssignment<DocumentQuery, typeof unlockedDocument>
+>;
+
+export type ConditionalLockStateCannotNarrow = Check<
+  RejectsAssignment<typeof conditionalUpdate, typeof unlockedDocument>
+>;
