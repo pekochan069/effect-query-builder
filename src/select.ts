@@ -349,9 +349,7 @@ interface SelectResult<
     P,
     S,
     ResultNullableKeys<P, N, Compound>
-  > &
-    { readonly lockState?: Lock } &
-    ExplicitDialect<NestedSelect<P, S>> &
+  > & { readonly lockState?: Lock } & ExplicitDialect<NestedSelect<P, S>> &
     DialectSensitive<QuerySensitivity<P, S>>;
   readonly as: <const Name extends string>(
     name: Name
@@ -408,24 +406,7 @@ interface SelectResult<
     },
     Lock
   >;
-  readonly unionAll: <Q extends QueryOperand>(
-    query: SetOperand<Q, Result<P, N, Override>> &
-      CheckOperand<Q, D & SelectionDialect<P>>
-  ) => SelectResult<
-    ScopeSensitivity<S, ReturnType<Q[typeof QueryTypeId]>> &
-      ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
-    P,
-    N,
-    D & OperandDialect<Q>,
-    Override,
-    C,
-    {
-      readonly nullableKeys:
-        | ResultNullableKeys<P, N, Compound>
-        | OperandNullableKeys<Q>;
-    },
-    Lock
-  >;
+  readonly unionAll: this["union"];
   readonly intersect: <Q extends QueryOperand>(
     query: SetOperand<Q, Result<P, N, Override>> &
       CheckOperand<Q, D & SelectionDialect<P>>
@@ -440,20 +421,7 @@ interface SelectResult<
     { readonly nullableKeys: ResultNullableKeys<P, N, Compound> },
     Lock
   >;
-  readonly except: <Q extends QueryOperand>(
-    query: SetOperand<Q, Result<P, N, Override>> &
-      CheckOperand<Q, D & SelectionDialect<P>>
-  ) => SelectResult<
-    ScopeSensitivity<S, ReturnType<Q[typeof QueryTypeId]>> &
-      ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
-    P,
-    N,
-    D & OperandDialect<Q>,
-    Override,
-    C,
-    { readonly nullableKeys: ResultNullableKeys<P, N, Compound> },
-    Lock
-  >;
+  readonly except: this["intersect"];
   readonly $if: <Next extends LockState>(
     condition: boolean,
     apply: (
