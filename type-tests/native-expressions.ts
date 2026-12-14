@@ -93,9 +93,32 @@ const absentSqlite = defineSqlType({
   sqlite: undefined,
 });
 
+const textBinding = defineSqlType({
+  pg: { ...numeric.pg, operators: { "+": [] } },
+  sqlite: {
+    ...numeric.sqlite,
+    operators: { "+": [] },
+    bind: (value: string) => value.trim(),
+  },
+});
+
+const integer = cast("1", textBinding, Schema.Int);
+const results = select({
+  integer,
+  encodedText: cast("1", textBinding, Schema.NumberFromString),
+  sum: sqlOperator("+", integer, integer, Schema.Int, textBinding),
+}).as("results");
+
+export const boundInteger = bind(results.c.integer, 1, "pg");
+export const boundText = bind(results.c.encodedText, 1, "sqlite");
+
 type Check<T extends true> = T;
 
 export type NativeExpressionChecks = [
+  Check<
+    Types.Equals<Parameters<typeof bind<typeof results.c.integer>>[2], "pg">
+  >,
+  Check<Types.Equals<Parameters<typeof bind<typeof results.c.sum>>[2], "pg">>,
   Check<Types.Equals<Parameters<typeof bind<typeof local.c.id>>[2], "sqlite">>,
   Check<
     Types.Equals<
