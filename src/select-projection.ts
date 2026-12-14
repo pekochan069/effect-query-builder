@@ -105,6 +105,7 @@ export interface ProjectionField {
   readonly native?: SqlTypeUsage;
   readonly inputs: readonly string[];
   readonly nullable: boolean;
+  readonly asserted?: true;
   readonly decode: Decode;
 }
 
@@ -116,6 +117,7 @@ const decodeNonNull = Schema.decodeUnknownEffect(
 
 const requireValue: (field: ProjectionField) => ProjectionField = (field) => ({
   ...field,
+  asserted: true,
   decode: (row) =>
     row[field.alias] === null
       ? decodeNonNull(null)
@@ -870,8 +872,8 @@ export const planProjection: (
         ? sources[item.table.name]
         : undefined;
 
-    const marker =
-      source === undefined || preservesNull(item.schema.ast)
+    const projectionMarker = (asserted = false) =>
+      source === undefined || (!asserted && preservesNull(item.schema.ast))
         ? undefined
         : findMarker(source, path);
 
@@ -881,6 +883,8 @@ export const planProjection: (
       if (field === undefined) {
         throw new TypeError(`Unknown derived SELECT column: ${item.key}`);
       }
+
+      const marker = projectionMarker(field.asserted);
 
       const inputs = field.inputs
         .filter((input) => input !== field.alias)
@@ -911,6 +915,8 @@ export const planProjection: (
 
       return projectField(forwardField(field, mapping, marker));
     }
+
+    const marker = projectionMarker();
 
     const expressionCanBeNull =
       isExpression(item) &&

@@ -810,3 +810,19 @@ test("$notNull preserves left join SQL and rejects unmatched derived columns", (
     )
   ).toMatchObject({ failure: { _tag: "SchemaError" } });
 });
+
+test("a later left join permits a missing row from an asserted projection", () => {
+  using database = new Database(":memory:");
+  const sql = fixture(database);
+  const ids = from(posts)
+    .select({ id: $notNull(posts.c.id) })
+    .as("ids");
+
+  const query = from(people)
+    .leftJoin(ids, eq(people.c.id, ids.c.id))
+    .select({ id: ids.c.id });
+
+  expect(
+    Effect.runSync(Effect.provideService(query, SqlClient.SqlClient, sql))
+  ).toEqual([{ id: null }, { id: null }]);
+});
