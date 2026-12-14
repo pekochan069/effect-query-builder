@@ -5,6 +5,7 @@ import {
   from,
   isNotNull,
   Table,
+  withCte,
 } from "@pekochan069/effect-query-builder";
 import { Schema } from "effect";
 import type { Effect, Types } from "effect";
@@ -122,5 +123,28 @@ export type RequiredColumns = Check<
       readonly manager: number;
       readonly optionalManager: number | null;
     }[]
+  >
+>;
+
+const managersView = required.as("managers_view");
+
+const forwarded = from(managersView).select({
+  manager: managersView.c.manager,
+  managerId: managersView.c.managerId,
+  optionalManager: managersView.c.optionalManager,
+});
+
+const fromManagersCte = withCte("cte", forwarded)
+  .from(({ cte }) => cte)
+  .select(({ cte }) => ({
+    manager: cte.c.manager,
+    managerId: cte.c.managerId,
+    optionalManager: cte.c.optionalManager,
+  }));
+
+export type ForwardedRequiredColumns = Check<
+  Types.Equals<
+    Effect.Success<typeof fromManagersCte>,
+    Effect.Success<typeof required>
   >
 >;

@@ -367,7 +367,16 @@ export interface NotNull {
 /** Require a non-null result for this selected column without changing the SQL. */
 export const $notNull: <C extends Column>(column: C) => C & NotNull = (
   column
-) => Object.freeze({ ...column, [NotNullTypeId]: true as const });
+) => {
+  const asserted = Object.freeze({ ...column, [NotNullTypeId]: true as const });
+  const resultSchema = columnResultSchemas.get(column);
+
+  if (resultSchema !== undefined) {
+    setColumnResultSchema(asserted, resultSchema);
+  }
+
+  return asserted;
+};
 
 export const assertsNotNull = (
   item: Column | Expression

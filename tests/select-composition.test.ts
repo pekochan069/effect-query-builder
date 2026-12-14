@@ -7,6 +7,7 @@ import { SqlClient, SqlError, Statement } from "effect/sql";
 import type { SqlConnection } from "effect/sql";
 
 import {
+  $notNull,
   add,
   alias,
   count,
@@ -1034,3 +1035,21 @@ test.each(["union", "unionAll", "intersect", "except"] as const)(
     ).toEqual(expected[operator]);
   }
 );
+
+test("$notNull preserves promoted numeric decoding in aggregates", () => {
+  using db = new Database(":memory:", { safeIntegers: true });
+  const sql = fixture(db);
+
+  const totals = from(books)
+    .select({ value: books.c.authorId })
+    .union(from(books).select({ value: count() }))
+    .as("totals");
+
+  const query = from(totals).select({ total: max($notNull(totals.c.value)) });
+
+  expect(
+    Effect.runSync(
+      query.pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.exit)
+    )
+  ).toEqual(Exit.succeed([{ total: 2 }]));
+});
