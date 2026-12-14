@@ -594,11 +594,20 @@ const assertCompatibleEncoding = (
 
 const omittableSetMarkers = (plan: ProjectionPlan, other: ProjectionPlan) => {
   const markers = new Map<string, string>();
+  const assertedValues = new Map<string, string>();
 
   for (const [key, field] of Object.entries(plan.fields)) {
     const opposite = Object.hasOwn(other.fields, key)
       ? other.fields[key]
       : undefined;
+
+    if (
+      field.assertionMarkerCount !== undefined &&
+      opposite?.assertionMarkerCount !== undefined
+    ) {
+      assertedValues.set(field.alias, opposite.alias);
+      continue;
+    }
 
     if (field.inputs.length !== 2 || opposite?.inputs.length !== 1) {
       continue;
@@ -606,14 +615,11 @@ const omittableSetMarkers = (plan: ProjectionPlan, other: ProjectionPlan) => {
 
     const { ast } = field.schema;
 
-    const bothAsserted =
-      field.assertionMarkerCount === 1 && opposite.assertionMarkerCount === 0;
-
     if (
-      !bothAsserted &&
-      (ast.encoding !== undefined ||
-        !nonNullScalar.has(ast._tag) ||
-        !preservesNull(opposite.schema.ast))
+      field.assertionMarkerCount !== undefined ||
+      ast.encoding !== undefined ||
+      !nonNullScalar.has(ast._tag) ||
+      !preservesNull(opposite.schema.ast)
     ) {
       continue;
     }
@@ -633,6 +639,27 @@ const omittableSetMarkers = (plan: ProjectionPlan, other: ProjectionPlan) => {
     }
 
     markers.set(column.alias, opposite.alias);
+  }
+
+  const required = new Set<string>();
+  const assertedMarkers = new Map<string, string>();
+
+  for (const { alias, slot } of plan.columns) {
+    const opposite = assertedValues.get(alias);
+
+    for (const [index, marker] of (slot.markers ?? []).entries()) {
+      if (opposite !== undefined && index < (slot.assertionMarkerCount ?? 0)) {
+        assertedMarkers.set(marker, opposite);
+      } else {
+        required.add(marker);
+      }
+    }
+  }
+
+  for (const [marker, opposite] of assertedMarkers) {
+    if (!required.has(marker)) {
+      markers.set(marker, opposite);
+    }
   }
 
   return markers;
