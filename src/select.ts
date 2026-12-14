@@ -350,6 +350,7 @@ interface SelectResult<
     S,
     ResultNullableKeys<P, N, Compound>
   > &
+    { readonly lockState?: Lock } &
     ExplicitDialect<NestedSelect<P, S>> &
     DialectSensitive<QuerySensitivity<P, S>>;
   readonly as: <const Name extends string>(
