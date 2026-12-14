@@ -452,6 +452,12 @@ testDatabase(
       [{ fixed: 0, x: 3 }]
     );
 
+    for (const position of ["+2", "0x2", "2 /* x */"]) {
+      expect(yield* projected.orderBy(desc(literal(position))).limit(1)).toEqual(
+        [{ fixed: 0, x: 3 }]
+      );
+    }
+
     const invalid = query.orderBy(literal("x + 0"), literal("2"));
     expect(Exit.isFailure(yield* Effect.exit(invalid))).toBe(true);
 
