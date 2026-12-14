@@ -398,3 +398,22 @@ export type RejectUnionEncoded = Verify<
     never
   >
 >;
+
+const assertedCount = $notNull(scoped.c.count);
+
+declare const conditionalCount:
+  | RequiredInsertProjection
+  | (RequiredInsertProjection & { count: typeof assertedCount });
+
+const optionalOuter = from(shadow)
+  .leftJoin(scoped, eq(shadow.c.id, scoped.c.id))
+  .select(conditionalCount);
+
+const copyOptional = insertInto(optionalCounts);
+
+export type RejectOptionalOuter = Verify<
+  Types.Equals<
+    Parameters<typeof copyOptional.fromSelect<typeof optionalOuter>>[0],
+    never
+  >
+>;
