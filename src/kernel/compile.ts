@@ -852,12 +852,15 @@ class Compiler<Raw> {
     this.#expression(expression);
     this.#alias(name);
 
-    if (
-      this.#qualifier?.kind === "sqliteReturning" &&
-      this.#qualifier.column !== undefined
-    ) {
+    if (this.#qualifier?.kind === "sqliteReturning") {
       this.#text(", ");
-      this.#identifier(this.#qualifier.column);
+
+      if (this.#qualifier.column === undefined) {
+        this.#text("rowid");
+      } else {
+        this.#identifier(this.#qualifier.column);
+      }
+
       this.#alias("__eqb_row");
     }
 
