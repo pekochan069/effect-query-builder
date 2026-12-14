@@ -300,6 +300,26 @@ test("deletes through an alias and decodes only the matching SQLite row", () => 
   ]);
 });
 
+const notes = Table.fromSchema(
+  "notes",
+  Schema.Struct({ note: Schema.NullOr(Schema.String) })
+);
+
+test("accepts repeated $notNull on the write target in WHERE and RETURNING", () => {
+  using database = new Database(":memory:");
+  database.run("CREATE TABLE notes (note TEXT)");
+  database.run("INSERT INTO notes VALUES ('keep'), ('remove')");
+  const note = $notNull($notNull(notes.c.note));
+
+  const query = deleteFrom(notes).where(eq(note, "remove")).returning({ note });
+
+  expect(
+    Effect.runSyncExit(
+      Effect.provideService(query, SqlClient.SqlClient, makeClient(database))
+    )
+  ).toEqual(Exit.succeed([{ note: "remove" }]));
+});
+
 test("catches a WHERE scope error before executing a write", () => {
   using database = new Database(":memory:");
   setupUsers(database);
