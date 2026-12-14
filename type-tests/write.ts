@@ -1,4 +1,5 @@
 import {
+  $notNull,
   add,
   alias,
   deleteFrom,
@@ -118,6 +119,39 @@ const mariaDeleted = mysql.mariadb
 const pgFiltered = deleteFrom(accounts).where(pgOnly).returning();
 
 type Verify<Condition extends true> = Condition;
+
+const copyAccounts = insertInto(accounts);
+
+const assertedOuter = from(shadow)
+  .leftJoin(scoped, eq(shadow.c.id, scoped.c.id))
+  .select({ ...shadow.c, id: $notNull(scoped.c.id) });
+
+const assertedDerived = from(assertedOuter.as("derived"));
+
+const assertedCte = withCte("source", assertedOuter).from(
+  ({ source }) => source
+);
+
+export type RejectAssertedOuter = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof assertedOuter>>[0],
+    never
+  >
+>;
+
+export type RejectAssertedDerived = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof assertedDerived>>[0],
+    never
+  >
+>;
+
+export type RejectAssertedCte = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof assertedCte>>[0],
+    never
+  >
+>;
 
 type HasReturning<Q> = "returning" extends keyof Q ? true : false;
 
@@ -319,3 +353,67 @@ export const rejectedWrites = () => {
       return { count };
     });
 };
+
+const direct = from(shadow).select({ ...shadow.c, id: $notNull(shadow.c.id) });
+const unionOuter = direct.unionAll(assertedOuter);
+const unionDerived = from(direct.union(unionOuter).as("combined"));
+
+const unionCte = withCte("combined", unionOuter).from(
+  ({ combined }) => combined
+);
+
+const unionEncoded = from(shadow)
+  .select({ ...shadow.c, label: $notNull(shadow.c.label) })
+  .union(
+    from(nullableSource).select({
+      ...nullableSource.c,
+      label: $notNull(nullableSource.c.label),
+    })
+  );
+
+export type RejectUnionOuter = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof unionOuter>>[0],
+    never
+  >
+>;
+
+export type RejectUnionDerived = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof unionDerived>>[0],
+    never
+  >
+>;
+
+export type RejectUnionCte = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof unionCte>>[0],
+    never
+  >
+>;
+
+export type RejectUnionEncoded = Verify<
+  Types.Equals<
+    Parameters<typeof copyAccounts.fromSelect<typeof unionEncoded>>[0],
+    never
+  >
+>;
+
+const assertedCount = $notNull(scoped.c.count);
+
+declare const conditionalCount:
+  | RequiredInsertProjection
+  | (RequiredInsertProjection & { count: typeof assertedCount });
+
+const optionalOuter = from(shadow)
+  .leftJoin(scoped, eq(shadow.c.id, scoped.c.id))
+  .select(conditionalCount);
+
+const copyOptional = insertInto(optionalCounts);
+
+export type RejectOptionalOuter = Verify<
+  Types.Equals<
+    Parameters<typeof copyOptional.fromSelect<typeof optionalOuter>>[0],
+    never
+  >
+>;

@@ -2,12 +2,14 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
 import { DateTime, Effect, Exit, Result, Schema, Stream } from "effect";
+import { cast } from "effect/Function";
 import { Reactivity } from "effect/reactivity";
 import { Model } from "effect/schema";
 import { SqlClient, SqlError, Statement } from "effect/sql";
 import type { SqlConnection } from "effect/sql";
 
 import {
+  $notNull,
   add,
   alias,
   deleteFrom,
@@ -296,6 +298,59 @@ test("deletes through an alias and decodes only the matching SQLite row", () => 
     { id: 1 },
     { id: 3 },
   ]);
+});
+
+const notes = Table.fromSchema(
+  "notes",
+  Schema.Struct({ note: Schema.NullOr(Schema.String) })
+);
+
+test("accepts repeated $notNull on the write target in WHERE and RETURNING", () => {
+  using database = new Database(":memory:");
+  database.run("CREATE TABLE notes (note TEXT)");
+  database.run("INSERT INTO notes VALUES ('keep'), ('remove')");
+  const note = $notNull($notNull(notes.c.note));
+
+  const query = deleteFrom(notes).where(eq(note, "remove")).returning({ note });
+
+  expect(
+    Effect.runSyncExit(
+      Effect.provideService(query, SqlClient.SqlClient, makeClient(database))
+    )
+  ).toEqual(Exit.succeed([{ note: "remove" }]));
+});
+
+test("fails decoding a null RETURNING column asserted with $notNull", () => {
+  using database = new Database(":memory:");
+  database.run("CREATE TABLE notes (note TEXT)");
+
+  const query = insertInto(notes)
+    .values({ note: null })
+    .returning({ note: $notNull(notes.c.note) });
+
+  expect(
+    Effect.runSync(
+      Effect.flip(
+        Effect.provideService(query, SqlClient.SqlClient, makeClient(database))
+      )
+    )._tag
+  ).toBe("SchemaError");
+});
+
+test("rejects a copy of an asserted column in RETURNING", () => {
+  const query = deleteFrom(notes).returning({
+    note: { ...$notNull(notes.c.note) },
+  });
+
+  const run = query
+    .compile("sqlite")
+    .pipe(
+      Effect.catchTag("WriteInputError", (failure) =>
+        Effect.succeed(failure._tag)
+      )
+    );
+
+  expect(Effect.runSyncExit(run)).toEqual(Exit.succeed("WriteInputError"));
 });
 
 test("catches a WHERE scope error before executing a write", () => {
@@ -964,4 +1019,66 @@ test("rejects case-insensitive write column collisions on SQLite and MySQL", () 
     params: [8, 9],
     sql: 'UPDATE "totals" SET "Hits" = $1, "HITS" = $2',
   });
+});
+
+test("INSERT SELECT rejects a nullable joined field even with $notNull", () => {
+  const target = Table.fromSchema("target", Schema.Struct({ id: Schema.Int }));
+  const other = alias(target, "other");
+
+  const source = from(target)
+    .leftJoin(other, eq(other.c.id, target.c.id))
+    .select({ id: $notNull(other.c.id) });
+
+  const query = insertInto(target).fromSelect(
+    cast<typeof source, never>(source)
+  );
+
+  expect(Effect.runSync(Effect.result(query.compile("pg")))).toMatchObject({
+    failure: {
+      _tag: "WriteInputError",
+      message: "INSERT SELECT cannot write nullable projection id",
+    },
+  });
+});
+
+test("INSERT SELECT checks nullable fields from either UNION operand", () => {
+  const target = Table.fromSchema("target", Schema.Struct({ id: Schema.Int }));
+
+  const optional = Table.fromSchema(
+    "optional",
+    Schema.Struct({ id: Schema.NullOr(Schema.Int) })
+  );
+
+  const other = alias(target, "other");
+  const direct = from(target).select({ id: $notNull(target.c.id) });
+
+  const joined = from(target)
+    .leftJoin(other, eq(other.c.id, 0))
+    .select({ id: $notNull(other.c.id) });
+
+  const encoded = from(optional).select({ id: $notNull(optional.c.id) });
+
+  expect(
+    Effect.runSync(
+      insertInto(target).fromSelect(direct.unionAll(direct)).compile("pg")
+    ).sql
+  ).toContain("UNION ALL");
+
+  for (const source of [
+    direct.unionAll(joined),
+    joined.unionAll(direct),
+    direct.union(encoded),
+    from(direct.union(direct.unionAll(joined)).as("combined")),
+  ]) {
+    const query = insertInto(target).fromSelect(
+      cast<typeof source, never>(source)
+    );
+
+    expect(Effect.runSync(Effect.result(query.compile("pg")))).toMatchObject({
+      failure: {
+        _tag: "WriteInputError",
+        message: "INSERT SELECT cannot write nullable projection id",
+      },
+    });
+  }
 });

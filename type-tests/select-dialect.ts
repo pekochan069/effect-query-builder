@@ -1,3 +1,4 @@
+import type { LockState, SelectQuery } from "@pekochan069/effect-query-builder";
 import {
   alias,
   and,
@@ -239,3 +240,121 @@ export const checkConditionalDialectTypes = (flag: boolean) => {
   pg.withCte("source", flag ? pgQuery : portable);
   pg.from(flag ? pgQuery.as("source") : portable.as("source"));
 };
+
+const unlocked = from(documents);
+
+const shared = unlocked
+  .forShare()
+  .where(eq(documents.c.id, 1))
+  .select({ id: documents.c.id });
+
+const nonblocking = shared
+  .orderBy(documents.c.id)
+  .limit(1)
+  .skipLocked()
+  .offset(1);
+
+const sqliteOnly = sqlite.from(documents);
+
+type AvailableLocks<Q> = {
+  [K in keyof Q]-?: K extends "forShare" | "forUpdate" | "nowait" | "skipLocked"
+    ? Q[K] extends () => void
+      ? K
+      : never
+    : never;
+}[keyof Q];
+
+export type UnlockedMethods = Check<
+  Types.Equals<AvailableLocks<typeof unlocked>, "forShare" | "forUpdate">
+>;
+
+export type LockedMethods = Check<
+  Types.Equals<AvailableLocks<typeof shared>, "nowait" | "skipLocked">
+>;
+
+export type NonblockingMethods = Check<
+  Types.Equals<AvailableLocks<typeof nonblocking>, never>
+>;
+
+export type SQLiteMethods = Check<
+  Types.Equals<AvailableLocks<typeof sqliteOnly>, never>
+>;
+
+export type LockDialects = Check<
+  Types.Equals<Parameters<typeof nonblocking.compile>[0], "pg" | "mysql">
+>;
+
+declare const lockRows: boolean;
+
+const conditionalUpdate = pg
+  .from(documents)
+  .$if(lockRows, (query) => query.forUpdate());
+
+const conditionalShare = mysql
+  .from(documents)
+  .when(lockRows, (query) => query.forShare());
+
+const conditionalWait = pg
+  .from(documents)
+  .forShare()
+  .when(lockRows, (query) => query.nowait());
+
+export type ConditionalUpdateMethods = Check<
+  Types.Equals<AvailableLocks<typeof conditionalUpdate>, never>
+>;
+
+export type ConditionalShareMethods = Check<
+  Types.Equals<AvailableLocks<typeof conditionalShare>, never>
+>;
+
+export type ConditionalWaitMethods = Check<
+  Types.Equals<AvailableLocks<typeof conditionalWait>, never>
+>;
+
+pg.from(documents)
+  .when(lockRows, (query) => query.limit(1))
+  .forUpdate()
+  .$if(lockRows, (query) => query.offset(1))
+  .nowait();
+
+const noCtes = Object.freeze({});
+
+type DocumentQuery = SelectQuery<
+  { readonly documents: typeof documents },
+  typeof documents,
+  never,
+  "pg",
+  never,
+  typeof noCtes
+>;
+
+const acceptDocumentQuery = (query: DocumentQuery) => query.compile("pg");
+
+acceptDocumentQuery(pg.from(documents));
+
+acceptDocumentQuery(pg.from(documents).forUpdate());
+
+export type PublicLockStates = Check<
+  Types.Equals<LockState, "unlocked" | "locked" | "nonblocking">
+>;
+
+const unlockedDocument = pg.from(documents);
+const lockedDocument = unlockedDocument.forUpdate();
+
+type RejectsAssignment<From, To> = From extends To ? false : true;
+
+export type LegacyLockStateCannotNarrow = Check<
+  RejectsAssignment<DocumentQuery, typeof unlockedDocument>
+>;
+
+export type ConditionalLockStateCannotNarrow = Check<
+  RejectsAssignment<typeof conditionalUpdate, typeof unlockedDocument>
+>;
+
+export type LegacyLockStateCannotAssumeLocked = Check<
+  RejectsAssignment<DocumentQuery, typeof lockedDocument>
+>;
+
+export type ConditionalWaitCannotAssumeLocked = Check<
+  RejectsAssignment<typeof conditionalWait, typeof lockedDocument>
+>;

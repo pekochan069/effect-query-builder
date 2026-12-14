@@ -274,6 +274,40 @@ lemma emptyLogicalIdentity_ensures(operator: string)
 {
 }
 
+function rowLockMode(mode: string): string
+{
+  if (mode == "update") then
+    "FOR UPDATE"
+  else
+    "FOR SHARE"
+}
+
+lemma rowLockMode_ensures(mode: string)
+  ensures ((mode == "update") ==> (rowLockMode(mode) == "FOR UPDATE"))
+  ensures ((mode == "share") ==> (rowLockMode(mode) == "FOR SHARE"))
+{
+}
+
+function rowLockWait(wait: Option<string>): string
+{
+  match wait {
+    case Some(i_wait_val) =>
+      if (i_wait_val == "nowait") then
+        " NOWAIT"
+      else
+        " SKIP LOCKED"
+    case None =>
+      ""
+  }
+}
+
+lemma rowLockWait_ensures(wait: Option<string>)
+  ensures ((match wait { case Some(i_) => false case None => true }) ==> (rowLockWait(wait) == ""))
+  ensures ((match wait { case Some(i_value) => (i_value == "nowait") case None => false }) ==> (rowLockWait(wait) == " NOWAIT"))
+  ensures ((match wait { case Some(i_value) => (i_value == "skipLocked") case None => false }) ==> (rowLockWait(wait) == " SKIP LOCKED"))
+{
+}
+
 method renderTokens(tokens: seq<SqlToken>, numbered: bool) returns (res: RenderedTokens)
   ensures (|res.params| <= |tokens|)
   ensures res.params == BindValues(tokens)

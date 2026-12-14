@@ -6,6 +6,7 @@ import { forEach } from "effect/Effect";
 import { SqlClient, SqlResolver, Statement } from "effect/sql";
 
 import {
+  $notNull,
   bind,
   cast,
   deleteFrom,
@@ -465,5 +466,33 @@ testDatabase(
     expect(yield* query.orderBy(parameter, desc(values.c.x)).limit(1)).toEqual([
       { x: 3 },
     ]);
+  })
+);
+
+testDatabase(
+  "$notNull keeps the native read hook across a derived projection",
+  sqliteLayer,
+  Effect.gen(function* requiredNativeColumn() {
+    const sql = yield* SqlClient.SqlClient;
+
+    const value = defineSqlType({
+      sqlite: {
+        name: "TEXT",
+        read: (column) => sql`UPPER(${column}) || '!'`,
+      },
+    });
+
+    const samples = Table.fromSchema(
+      "samples",
+      Schema.Struct({ value: Schema.NullOr(Schema.String) }),
+      { columns: { value: { nativeType: value } } }
+    );
+
+    yield* sql`CREATE TABLE samples (value TEXT)`;
+    yield* sql`INSERT INTO samples VALUES ('ok')`;
+
+    const required = from(samples).select({ value: $notNull(samples.c.value) });
+
+    expect(yield* from(required.as("derived"))).toEqual([{ value: "OK!" }]);
   })
 );

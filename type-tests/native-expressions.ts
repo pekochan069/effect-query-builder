@@ -1,4 +1,5 @@
 import {
+  $notNull,
   alias,
   bind,
   cast,
@@ -211,4 +212,25 @@ export type NativeExpressionChecks = [
   Check<Types.Equals<Parameters<typeof portableCast.toFragment>["length"], 1>>,
   Check<Types.Equals<Parameters<typeof castPredicate.toFragment>["length"], 1>>,
   Check<Types.Equals<Parameters<typeof castSource.toFragment>["length"], 1>>,
+];
+
+const requiredAddress = $notNull(source.c.address);
+const requiredHosts = from(source).select({ address: requiredAddress });
+const requiredDerived = requiredHosts.as("required");
+
+export type RequiredNativeColumn = [
+  Check<Types.Equals<typeof requiredDerived.c.address.nativeType, typeof inet>>,
+  Check<Types.Equals<Parameters<typeof requiredHosts.compile>[0], "pg">>,
+  Check<
+    Types.Equals<
+      Parameters<typeof eq<typeof requiredAddress, typeof source.c.label>>[1],
+      never
+    >
+  >,
+  Check<
+    Types.Equals<
+      Parameters<typeof eq<typeof requiredAddress, typeof source.c.prefix>>[1],
+      typeof source.c.prefix
+    >
+  >,
 ];

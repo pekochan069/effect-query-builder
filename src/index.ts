@@ -26,6 +26,7 @@ export type {
 export { from, jsonObject, multiset, withCte } from "./select.ts";
 
 export {
+  $notNull,
   add,
   and,
   asc,
@@ -62,7 +63,7 @@ export type { Expression, Ordering } from "./expression.ts";
 
 export { select } from "./select.ts";
 
-export type { SelectQuery } from "./select.ts";
+export type { LockState, SelectQuery } from "./select.ts";
 
 export type { SqlDialect as SelectDialect } from "./kernel/compile.ts";
 

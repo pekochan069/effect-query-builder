@@ -185,7 +185,10 @@ export interface SelectStatement<Raw = never> {
   readonly with?: NonEmpty<CommonTableExpression<Raw>>;
   readonly dialect?: "pg" | "sqlite" | "mysql";
   readonly distinct?: boolean | NonEmpty<Expression<Raw>>;
-  readonly forUpdate?: boolean;
+  readonly lock?: {
+    readonly mode: "update" | "share";
+    readonly wait?: "nowait" | "skipLocked";
+  };
   readonly projections: NonEmpty<Projection<Raw>>;
   readonly from?: {
     readonly relation: Relation<Raw>;

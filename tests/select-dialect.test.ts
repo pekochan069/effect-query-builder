@@ -119,6 +119,7 @@ test("rejects a PostgreSQL query on a SQLite client before acquiring a connectio
     from(documents).where(pg.ilike(documents.c.name, "d%")),
     from(documents).distinctOn(documents.c.id),
     from(documents).forUpdate(),
+    from(documents).forShare(),
   ];
 
   const messages = queries.map(
@@ -133,6 +134,7 @@ test("rejects a PostgreSQL query on a SQLite client before acquiring a connectio
     "ILIKE is unsupported by the sqlite dialect profile",
     "DISTINCT ON is unsupported by the sqlite dialect profile",
     "FOR UPDATE is unsupported by the sqlite dialect profile",
+    "FOR SHARE is unsupported by the sqlite dialect profile",
   ]);
 });
 
@@ -167,4 +169,87 @@ test("requires an explicit dialect when interpolating a dialect-specific SELECT"
     'SELECT * FROM (SELECT "documents"."id" AS "__eqb_0" FROM "documents")',
     [],
   ]);
+});
+
+test("renders FOR SHARE after pagination on PostgreSQL and MySQL", () => {
+  const query = from(documents).forShare().limit(3).offset(1);
+
+  for (const dialect of ["pg", "mysql"] as const) {
+    expect(query.compile(dialect).sql).toEndWith("LIMIT 3 OFFSET 1 FOR SHARE");
+  }
+});
+
+test("rejects FOR SHARE on grouped or distinct PostgreSQL queries", () => {
+  const locked = from(documents).forShare();
+
+  for (const query of [
+    locked.distinct(),
+    locked.distinctOn(documents.c.id),
+    locked.groupBy(documents.c.id),
+    locked.having(eq(documents.c.id, 1)),
+  ]) {
+    expect(() => query.compile("pg")).toThrow(
+      "PostgreSQL FOR SHARE requires a SELECT without DISTINCT, GROUP BY, or HAVING"
+    );
+  }
+});
+
+test("appends one wait policy to either lock without changing the original query", () => {
+  const base = from(documents);
+  const update = base.forUpdate();
+  const share = base.forShare();
+
+  for (const dialect of ["pg", "mysql"] as const) {
+    expect(update.nowait().compile(dialect).sql).toEndWith(
+      " FOR UPDATE NOWAIT"
+    );
+    expect(update.skipLocked().compile(dialect).sql).toEndWith(
+      " FOR UPDATE SKIP LOCKED"
+    );
+    expect(share.nowait().compile(dialect).sql).toEndWith(" FOR SHARE NOWAIT");
+    expect(share.limit(1).skipLocked().compile(dialect).sql).toEndWith(
+      " LIMIT 1 FOR SHARE SKIP LOCKED"
+    );
+    expect(share.compile(dialect).sql).toEndWith(" FOR SHARE");
+  }
+});
+
+type LockMethod = "forShare" | "forUpdate" | "nowait" | "skipLocked";
+
+const callLock = (
+  query: Record<LockMethod, (...args: never[]) => void>,
+  method: LockMethod
+) => {
+  query[method]();
+};
+
+test("rejects wait policies without a lock and repeated modes or policies", () => {
+  const base = from(documents);
+
+  for (const wait of ["nowait", "skipLocked"] as const) {
+    expect(() => {
+      callLock(base, wait);
+    }).toThrow("requires a row lock");
+
+    for (const query of [
+      base.forUpdate().skipLocked(),
+      base.forShare().nowait(),
+    ]) {
+      expect(() => {
+        callLock(query, wait);
+      }).toThrow("already has a wait policy");
+    }
+  }
+
+  for (const mode of ["forUpdate", "forShare"] as const) {
+    for (const query of [
+      base.forUpdate(),
+      base.forShare(),
+      base.forShare().skipLocked(),
+    ]) {
+      expect(() => {
+        callLock(query, mode);
+      }).toThrow("already has a row lock");
+    }
+  }
 });

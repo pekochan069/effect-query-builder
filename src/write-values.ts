@@ -4,6 +4,7 @@ import type { Statement } from "effect/sql";
 import {
   encodedNativeParameter,
   isExpression,
+  originalColumn,
   toExpressionNode,
 } from "./expression.ts";
 import type {
@@ -87,7 +88,7 @@ export const checkWriteReferences = (
     (column) =>
       target === undefined ||
       !Object.hasOwn(target.c, column.key) ||
-      target.c[column.key] !== column
+      target.c[column.key] !== originalColumn(column)
   );
 
   return foreignColumn === undefined

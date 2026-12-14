@@ -175,3 +175,23 @@ export const allowsPgRowLock = (
 //@ ensures operator === "OR" ==> !\result
 export const emptyLogicalIdentity = (operator: "AND" | "OR") =>
   operator === "AND";
+
+//@ verify
+//@ contract SELECT row locks render the chosen SQL mode.
+//@ ensures mode === "update" ==> \result === "FOR UPDATE"
+//@ ensures mode === "share" ==> \result === "FOR SHARE"
+export const rowLockMode = (mode: "update" | "share") =>
+  mode === "update" ? "FOR UPDATE" : "FOR SHARE";
+
+export const rowLockWait = (wait: "nowait" | "skipLocked" | undefined) => {
+  //@ verify
+  //@ contract A waiting row lock needs no suffix. Nonblocking locks use the selected SQL policy.
+  //@ ensures wait === undefined ==> \result === ""
+  //@ ensures wait === "nowait" ==> \result === " NOWAIT"
+  //@ ensures wait === "skipLocked" ==> \result === " SKIP LOCKED"
+  if (wait === undefined) {
+    return "";
+  }
+
+  return wait === "nowait" ? " NOWAIT" : " SKIP LOCKED";
+};

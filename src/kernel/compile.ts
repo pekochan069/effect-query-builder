@@ -32,6 +32,8 @@ import {
   projectionAlias,
   quoteWithDoubledDelimiter,
   renderTokens,
+  rowLockMode,
+  rowLockWait,
   stringLiteralStyle,
   supportsClause,
 } from "./invariants.ts";
@@ -1429,8 +1431,9 @@ class Compiler<Raw> {
       this.#limitValue("OFFSET", offset);
     }
 
-    if (query.forUpdate === true) {
-      this.#requireDialect("FOR UPDATE", "pg", "mysql");
+    if (query.lock !== undefined) {
+      const mode = rowLockMode(query.lock.mode);
+      this.#requireDialect(mode, "pg", "mysql");
 
       if (
         this.#dialect === "pg" &&
@@ -1441,11 +1444,11 @@ class Compiler<Raw> {
         )
       ) {
         throw new UnsupportedDialectClauseError(
-          "PostgreSQL FOR UPDATE requires a SELECT without DISTINCT, GROUP BY, or HAVING"
+          `PostgreSQL ${mode} requires a SELECT without DISTINCT, GROUP BY, or HAVING`
         );
       }
 
-      this.#text(" FOR UPDATE");
+      this.#text(` ${mode}${rowLockWait(query.lock.wait)}`);
     }
   }
 

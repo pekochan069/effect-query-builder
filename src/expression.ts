@@ -358,6 +358,36 @@ export const setColumnResultSchema = (
   schema: Schema.Constraint
 ) => columnResultSchemas.set(column, schema);
 
+const assertedColumns = new WeakMap<Column, Column>();
+
+export const originalColumn = (column: Column) =>
+  assertedColumns.get(column) ?? column;
+
+const NotNullTypeId = Symbol("effect-query-builder/NotNull");
+
+export interface NotNull {
+  readonly [NotNullTypeId]: true;
+}
+
+/** Require a non-null result for this selected column without changing the SQL. */
+export const $notNull: <C extends Column>(column: C) => C & NotNull = (
+  column
+) => {
+  const asserted = Object.freeze({ ...column, [NotNullTypeId]: true as const });
+  assertedColumns.set(asserted, originalColumn(column));
+  const resultSchema = columnResultSchemas.get(column);
+
+  if (resultSchema !== undefined) {
+    setColumnResultSchema(asserted, resultSchema);
+  }
+
+  return asserted;
+};
+
+export const assertsNotNull = (
+  item: Column | Expression
+): item is Column & NotNull => Predicate.hasProperty(item, NotNullTypeId);
+
 export const isExpression = <Input>(
   value: Input
 ): value is Input & Expression =>

@@ -1,6 +1,7 @@
 import {
   Array as Arr,
   Effect,
+  Equal,
   Predicate,
   Schema,
   SchemaAST,
@@ -11,14 +12,16 @@ import type { Types } from "effect";
 import { forEach, map } from "effect/Effect";
 import type { SqlConnection, Statement } from "effect/sql";
 
+import { inferColumnStorage } from "./column-storage.ts";
 import {
+  assertsNotNull,
   expressionSqlFamily,
   isExpression,
   numericResultSchema,
   numericTransportNumber,
   toExpressionNode,
 } from "./expression.ts";
-import type { Expression } from "./expression.ts";
+import type { Expression, NotNull } from "./expression.ts";
 import type {
   Expression as Node,
   JsonProjectionTransport,
@@ -46,7 +49,7 @@ export type SelectionItem = Source | Column | Expression;
 
 export type Selection = Source | Readonly<Record<string, SelectionItem>>;
 
-type IsOuter<V, Nulls extends string> = V extends Source
+export type IsOuter<V, Nulls extends string> = V extends Source
   ? V["name"] extends Nulls
     ? true
     : false
@@ -62,13 +65,15 @@ type IsOuter<V, Nulls extends string> = V extends Source
           : true
         : false;
 
-type Value<V extends SelectionItem, Nulls extends string> =
-  | (V extends Source
-      ? Effect.Success<ReturnType<V["decodeRow"]>>
-      : V extends Column | Expression
-        ? V["schema"]["Type"]
-        : never)
-  | (IsOuter<V, Nulls> extends true ? null : never);
+type Value<V extends SelectionItem, Nulls extends string> = V extends Column &
+  NotNull
+  ? Exclude<V["schema"]["Type"], null>
+  : | (V extends Source
+        ? Effect.Success<ReturnType<V["decodeRow"]>>
+        : V extends Column | Expression
+          ? V["schema"]["Type"]
+          : never)
+    | (IsOuter<V, Nulls> extends true ? null : never);
 
 export type Selected<
   P extends Selection,
@@ -102,8 +107,25 @@ export interface ProjectionField {
   readonly native?: SqlTypeUsage;
   readonly inputs: readonly string[];
   readonly nullable: boolean;
+  /** Number of presence markers already in scope when $notNull was applied. Later joins may still yield a missing row. */
+  readonly assertionMarkerCount?: number;
   readonly decode: Decode;
 }
+
+const decodeNonNull = Schema.decodeUnknownEffect(
+  Schema.Unknown.check(
+    Schema.makeFilter((value) => value !== null || "Expected a non-null column")
+  )
+);
+
+const requireValue: (field: ProjectionField) => ProjectionField = (field) => ({
+  ...field,
+  assertionMarkerCount: field.inputs.length - 1,
+  decode: (row) =>
+    row[field.alias] === null
+      ? decodeNonNull(null)
+      : Effect.flatMap(field.decode(row), decodeNonNull),
+});
 
 export interface ProjectionPlan {
   readonly columns: Arr.NonEmptyReadonlyArray<
@@ -205,10 +227,12 @@ interface ProjectionSlot {
     | "value";
   readonly path: FieldPath;
   readonly markers?: readonly string[];
+  readonly assertionMarkerCount?: number;
   readonly encoding?: string;
   readonly booleanCodec?: "predicate" | "bit";
   readonly numericTransport?: true;
   readonly jsonTransport?: JsonProjectionTransport;
+  readonly nestedAssertions?: readonly NestedAssertion[];
 }
 
 const literalFamily = (value: SchemaAST.LiteralValue) => {
@@ -255,7 +279,17 @@ const encodedFamily: (ast: SchemaAST.AST) => string | undefined = (ast) => {
     : undefined;
 };
 
-const jsonProjectionSchemas = new WeakSet<SchemaAST.AST>();
+interface NestedAssertion {
+  readonly alias: string;
+  readonly path: FieldPath;
+  readonly laterJoins?: number;
+  readonly children?: readonly NestedAssertion[];
+}
+
+const jsonProjectionSchemas = new WeakMap<
+  SchemaAST.AST,
+  readonly NestedAssertion[]
+>();
 
 const jsonRow = Schema.Record(Schema.String, Schema.Unknown);
 const jsonRows = Schema.Array(jsonRow);
@@ -279,6 +313,11 @@ const fromSqlDate = (value: string) => {
 
   return new Date(wallClock.test(iso) ? `${iso}Z` : iso);
 };
+
+const laterJoinCount = (slot: ProjectionSlot) =>
+  slot.assertionMarkerCount === undefined
+    ? undefined
+    : (slot.markers?.length ?? 0) - slot.assertionMarkerCount;
 
 export const nestedRowSchema = (
   plan: ProjectionPlan,
@@ -333,7 +372,16 @@ export const nestedRowSchema = (
     })
   );
 
-  jsonProjectionSchemas.add(schema.ast);
+  const assertions = plan.columns.flatMap(({ alias, slot }) => {
+    const laterJoins = laterJoinCount(slot);
+    const children = slot.nestedAssertions;
+
+    return laterJoins === undefined && children === undefined
+      ? []
+      : [{ alias, path: slot.path, laterJoins, children }];
+  });
+
+  jsonProjectionSchemas.set(schema.ast, assertions);
 
   return schema;
 };
@@ -371,10 +419,19 @@ const projectionEncoding: (
   schema: Schema.Constraint
 ) => Pick<
   ProjectionSlot,
-  "encoding" | "booleanCodec" | "numericTransport" | "jsonTransport"
+  | "encoding"
+  | "booleanCodec"
+  | "numericTransport"
+  | "jsonTransport"
+  | "nestedAssertions"
 > = (schema) => {
-  if (jsonProjectionSchemas.has(schema.ast)) {
-    return { jsonTransport: "json" };
+  const assertions = jsonProjectionSchemas.get(schema.ast);
+
+  if (assertions !== undefined) {
+    return {
+      jsonTransport: "json",
+      nestedAssertions: assertions.length === 0 ? undefined : assertions,
+    };
   }
 
   const family = expressionSqlFamily(schema.ast);
@@ -436,7 +493,7 @@ const normalizeNumbers = (
   return mapped ?? row;
 };
 
-export const withNumericSetTransport: (
+const withNumericSetTransport: (
   plan: ProjectionPlan,
   operands: readonly ProjectionPlan[]
 ) => ProjectionPlan = (plan, operands) => {
@@ -489,6 +546,50 @@ export const withNumericSetTransport: (
   };
 };
 
+export const isNullableProjectionField = (field: ProjectionField) =>
+  field.nullable || inferColumnStorage(field.schema.ast).nullable;
+
+export const withSetProjection = (
+  plan: ProjectionPlan,
+  sets: readonly {
+    readonly operand: { readonly plan: ProjectionPlan };
+    readonly operator: NonNullable<
+      SelectStatement<Statement.Fragment>["sets"]
+    >[number]["operator"];
+  }[]
+) => {
+  const result = withNumericSetTransport(
+    plan,
+    sets.map(({ operand }) => operand.plan)
+  );
+
+  const nullableKeys = new Set<string>();
+
+  for (const { operand, operator } of sets) {
+    if (operator === "UNION" || operator === "UNION ALL") {
+      for (const [key, field] of Object.entries(operand.plan.fields)) {
+        if (isNullableProjectionField(field)) {
+          nullableKeys.add(key);
+        }
+      }
+    }
+  }
+
+  if (nullableKeys.size === 0) {
+    return result;
+  }
+
+  return {
+    ...result,
+    fields: Object.fromEntries(
+      Object.entries(result.fields).map(([key, field]) => [
+        key,
+        nullableKeys.has(key) ? { ...field, nullable: true } : field,
+      ])
+    ),
+  };
+};
+
 const projectionLayout = (columns: readonly ProjectionColumn[]) => {
   const positions = new Map(columns.map(({ alias }, index) => [alias, index]));
 
@@ -511,7 +612,12 @@ const assertCompatibleEncoding = (
     left.some(({ slot }, index) => {
       const other = right[index]?.slot;
 
-      return other !== undefined && !areSetEncodingsCompatible(slot, other);
+      return (
+        other !== undefined &&
+        (laterJoinCount(slot) !== laterJoinCount(other) ||
+          !Equal.equals(slot.nestedAssertions, other.nestedAssertions) ||
+          !areSetEncodingsCompatible(slot, other))
+      );
     })
   ) {
     throw new TypeError(
@@ -520,19 +626,57 @@ const assertCompatibleEncoding = (
   }
 };
 
+const coveredMarkers = (
+  plan: ProjectionPlan,
+  assertedValues: ReadonlyMap<string, string>
+) => {
+  const required = new Set<string>();
+  const assertedMarkers = new Map<string, string>();
+
+  for (const { alias, slot } of plan.columns) {
+    const opposite = assertedValues.get(alias);
+
+    for (const [index, marker] of (slot.markers ?? []).entries()) {
+      if (opposite !== undefined && index < (slot.assertionMarkerCount ?? 0)) {
+        assertedMarkers.set(marker, opposite);
+      } else {
+        required.add(marker);
+      }
+    }
+  }
+
+  for (const marker of required) {
+    assertedMarkers.delete(marker);
+  }
+
+  return assertedMarkers;
+};
+
 const omittableSetMarkers = (plan: ProjectionPlan, other: ProjectionPlan) => {
   const markers = new Map<string, string>();
+  const assertedValues = new Map<string, string>();
 
   for (const [key, field] of Object.entries(plan.fields)) {
     const opposite = Object.hasOwn(other.fields, key)
       ? other.fields[key]
       : undefined;
 
+    if (
+      field.assertionMarkerCount !== undefined &&
+      opposite?.assertionMarkerCount !== undefined
+    ) {
+      assertedValues.set(field.alias, opposite.alias);
+      continue;
+    }
+
+    if (field.inputs.length !== 2 || opposite?.inputs.length !== 1) {
+      continue;
+    }
+
     const { ast } = field.schema;
 
     if (
-      field.inputs.length !== 2 ||
-      opposite?.inputs.length !== 1 ||
+      field.assertionMarkerCount !== undefined ||
       ast.encoding !== undefined ||
       !nonNullScalar.has(ast._tag) ||
       !preservesNull(opposite.schema.ast)
@@ -555,6 +699,10 @@ const omittableSetMarkers = (plan: ProjectionPlan, other: ProjectionPlan) => {
     }
 
     markers.set(column.alias, opposite.alias);
+  }
+
+  for (const [marker, opposite] of coveredMarkers(plan, assertedValues)) {
+    markers.set(marker, opposite);
   }
 
   return markers;
@@ -841,13 +989,20 @@ export const planProjection: (
       return projectTable(item, path);
     }
 
+    const projectField = (field: ProjectionField) => {
+      const projected = assertsNotNull(item) ? requireValue(field) : field;
+      fields.push([key, projected]);
+
+      return projected.decode;
+    };
+
     const source =
       isColumn(item) && Object.hasOwn(sources, item.table.name)
         ? sources[item.table.name]
         : undefined;
 
-    const marker =
-      source === undefined || preservesNull(item.schema.ast)
+    const projectionMarker = (asserted = false) =>
+      source === undefined || (!asserted && preservesNull(item.schema.ast))
         ? undefined
         : findMarker(source, path);
 
@@ -857,6 +1012,8 @@ export const planProjection: (
       if (field === undefined) {
         throw new TypeError(`Unknown derived SELECT column: ${item.key}`);
       }
+
+      const marker = projectionMarker(field.assertionMarkerCount !== undefined);
 
       const inputs = field.inputs
         .filter((input) => input !== field.alias)
@@ -874,21 +1031,27 @@ export const planProjection: (
             ] as const
         );
 
-      const markers = inputs.map(([, alias]) => alias);
+      const markers = requiresMarkers(
+        marker,
+        inputs.map(([, alias]) => alias)
+      );
 
       const alias = add(toExpressionNode(item), {
         ...projectionEncoding(field.resultSchema ?? field.schema),
-        markers: requiresMarkers(marker, markers),
+        assertionMarkerCount: assertsNotNull(item)
+          ? markers.length
+          : field.assertionMarkerCount,
+        markers,
         path,
         role: "value",
       });
 
       const mapping = new Map([[field.alias, alias], ...inputs]);
-      const projected = forwardField(field, mapping, marker);
-      fields.push([key, projected]);
 
-      return projected.decode;
+      return projectField(forwardField(field, mapping, marker));
     }
+
+    const marker = projectionMarker();
 
     const expressionCanBeNull =
       isExpression(item) &&
@@ -897,9 +1060,12 @@ export const planProjection: (
 
     const node = toExpressionNode(item);
 
+    const markers = requiresMarkers(marker);
+
     const alias = add(node, {
       ...projectionEncoding(item.schema),
-      markers: requiresMarkers(marker),
+      assertionMarkerCount: assertsNotNull(item) ? markers.length : undefined,
+      markers,
       path,
       role: "value",
     });
@@ -911,19 +1077,14 @@ export const planProjection: (
         ? Effect.succeed(null)
         : decodeValue(row[alias]);
 
-    fields.push([
-      key,
-      {
-        alias,
-        decode,
-        inputs: marker === undefined ? [alias] : [alias, marker],
-        native: node.native,
-        nullable: marker !== undefined || expressionCanBeNull,
-        schema: item.schema,
-      },
-    ]);
-
-    return decode;
+    return projectField({
+      alias,
+      decode,
+      inputs: marker === undefined ? [alias] : [alias, marker],
+      native: node.native,
+      nullable: marker !== undefined || expressionCanBeNull,
+      schema: item.schema,
+    });
   };
 
   const decode = isSource(selection)

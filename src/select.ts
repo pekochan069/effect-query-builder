@@ -56,7 +56,7 @@ import {
   alignSetProjection,
   nestedRowSchema,
   planProjection,
-  withNumericSetTransport,
+  withSetProjection,
 } from "./select-projection.ts";
 import type {
   DecodeServices,
@@ -74,6 +74,7 @@ import {
 } from "./select-source.ts";
 import type {
   DerivedSelection,
+  NullableKeys,
   ProjectionNeedsRead,
   ScalarKey,
   ScalarNativeType,
@@ -148,6 +149,12 @@ type CheckSelection<P extends Selection, S extends Scope> = P extends Source
   : [InvalidSelection<P, S>] extends [never]
     ? unknown
     : never;
+
+type CheckedSelection<
+  P extends Selection,
+  S extends Scope,
+  D extends SqlDialect,
+> = P & CheckSelection<P, S> & CheckDialect<D & NoInfer<SelectionDialect<P>>>;
 
 type FromProjection<P extends Selection, T extends Source> = [P] extends [never]
   ? T
@@ -247,7 +254,9 @@ export const QueryTypeId = Symbol("effect-query-builder/SelectQuery");
 interface QuerySnapshot<
   P extends Selection = Selection,
   S extends Scope = Scope,
+  N extends string = string,
 > {
+  readonly nullableKeys?: N;
   readonly plan: ProjectionPlan;
   readonly ast: SelectAst;
   readonly selection: P;
@@ -278,6 +287,10 @@ type CheckOperand<Q extends QueryOperand, D extends SqlDialect> = CheckDialect<
   D & NoInfer<OperandDialect<Q>>
 >;
 
+export type OperandNullableKeys<Q extends QueryOperand> = NonNullable<
+  ReturnType<Q[typeof QueryTypeId]>["nullableKeys"]
+>;
+
 type OperandSource<
   Name extends string,
   Q extends QueryOperand,
@@ -286,13 +299,24 @@ type OperandSource<
   ReturnType<Q[typeof QueryTypeId]>["selection"],
   OperandRow<Q>,
   Exclude<Effect.Services<Q>, SqlClient.SqlClient>,
-  OperandDialect<Q>
+  OperandDialect<Q>,
+  OperandNullableKeys<Q>
 > &
   ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>> &
   DialectSensitive<NeedsDialectSensitivity<ReturnType<Q[typeof QueryTypeId]>>>;
 
 type SetOperand<Q extends QueryOperand, Row> = Q &
   (Types.Equals<OperandRow<Q>, Row> extends true ? unknown : never);
+
+export type LockState = "unlocked" | "locked" | "nonblocking";
+
+type CompoundState = false | { readonly nullableKeys: string };
+
+type ResultNullableKeys<P, N extends string, Compound extends CompoundState> =
+  | NullableKeys<P, N>
+  | (Compound extends { readonly nullableKeys: infer K extends string }
+      ? K
+      : never);
 
 type SelectBuilder<
   S extends Scope,
@@ -301,10 +325,11 @@ type SelectBuilder<
   D extends SqlDialect,
   Override,
   C extends Scope,
-  Compound extends boolean,
-> = Compound extends true
-  ? SelectResult<S, P, N, D, Override, C, Compound>
-  : SelectQuery<S, P, N, D, Override, C>;
+  Compound extends CompoundState,
+  Lock extends LockState,
+> = Compound extends false
+  ? SelectQuery<S, P, N, D, Override, C, Lock>
+  : SelectResult<S, P, N, D, Override, C, Compound, Lock>;
 
 interface SelectResult<
   S extends Scope,
@@ -313,7 +338,8 @@ interface SelectResult<
   D extends SqlDialect,
   Override,
   C extends Scope,
-  Compound extends boolean,
+  Compound extends CompoundState,
+  Lock extends LockState,
 >
   extends
     Effect.Effect<
@@ -325,8 +351,11 @@ interface SelectResult<
   readonly segments: RequiresSelectDialect<P, D, S> extends true
     ? unknown
     : Statement.Fragment["segments"];
-  readonly [QueryTypeId]: () => QuerySnapshot<P, S> &
-    ExplicitDialect<NestedSelect<P, S>> &
+  readonly [QueryTypeId]: () => QuerySnapshot<
+    P,
+    S,
+    ResultNullableKeys<P, N, Compound>
+  > & { readonly lockState?: Lock } & ExplicitDialect<NestedSelect<P, S>> &
     DialectSensitive<QuerySensitivity<P, S>>;
   readonly as: <const Name extends string>(
     name: Name
@@ -335,7 +364,8 @@ interface SelectResult<
     P,
     Result<P, N, Override>,
     DecodeServices<P>,
-    D & SelectionDialect<P>
+    D & SelectionDialect<P>,
+    ResultNullableKeys<P, N, Compound>
   > &
     ExplicitDialect<NestedSelect<P, S>> &
     DialectSensitive<QuerySensitivity<P, S>>;
@@ -361,7 +391,8 @@ interface SelectResult<
     D & OperandDialect<Q>,
     Override,
     C & SourceEntry<OperandSource<Name, Q>>,
-    Compound
+    Compound,
+    Lock
   >;
   readonly union: <Q extends QueryOperand>(
     query: SetOperand<Q, Result<P, N, Override>> &
@@ -374,21 +405,14 @@ interface SelectResult<
     D & OperandDialect<Q>,
     Override,
     C,
-    true
+    {
+      readonly nullableKeys:
+        | ResultNullableKeys<P, N, Compound>
+        | OperandNullableKeys<Q>;
+    },
+    Lock
   >;
-  readonly unionAll: <Q extends QueryOperand>(
-    query: SetOperand<Q, Result<P, N, Override>> &
-      CheckOperand<Q, D & SelectionDialect<P>>
-  ) => SelectResult<
-    ScopeSensitivity<S, ReturnType<Q[typeof QueryTypeId]>> &
-      ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
-    P,
-    N,
-    D & OperandDialect<Q>,
-    Override,
-    C,
-    true
-  >;
+  readonly unionAll: this["union"];
   readonly intersect: <Q extends QueryOperand>(
     query: SetOperand<Q, Result<P, N, Override>> &
       CheckOperand<Q, D & SelectionDialect<P>>
@@ -400,33 +424,17 @@ interface SelectResult<
     D & OperandDialect<Q>,
     Override,
     C,
-    true
+    { readonly nullableKeys: ResultNullableKeys<P, N, Compound> },
+    Lock
   >;
-  readonly except: <Q extends QueryOperand>(
-    query: SetOperand<Q, Result<P, N, Override>> &
-      CheckOperand<Q, D & SelectionDialect<P>>
-  ) => SelectResult<
-    ScopeSensitivity<S, ReturnType<Q[typeof QueryTypeId]>> &
-      ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
-    P,
-    N,
-    D & OperandDialect<Q>,
-    Override,
-    C,
-    true
-  >;
-  readonly $if: (
+  readonly except: this["intersect"];
+  readonly $if: <Next extends LockState>(
     condition: boolean,
     apply: (
-      query: SelectBuilder<S, P, N, D, Override, C, Compound>
-    ) => SelectBuilder<S, P, N, D, Override, C, Compound>
-  ) => SelectBuilder<S, P, N, D, Override, C, Compound>;
-  readonly when: (
-    condition: boolean,
-    apply: (
-      query: SelectBuilder<S, P, N, D, Override, C, Compound>
-    ) => SelectBuilder<S, P, N, D, Override, C, Compound>
-  ) => SelectBuilder<S, P, N, D, Override, C, Compound>;
+      query: SelectBuilder<S, P, N, D, Override, C, Compound, Lock>
+    ) => SelectBuilder<S, P, N, D, Override, C, Compound, Next>
+  ) => SelectBuilder<S, P, N, D, Override, C, Compound, Lock | Next>;
+  readonly when: SelectResult<S, P, N, D, Override, C, Compound, Lock>["$if"];
   readonly $narrow: <T extends Partial<NonNullable<Result<P, N, Override>>>>(
     ...check: Exclude<
       keyof T,
@@ -441,13 +449,14 @@ interface SelectResult<
     D,
     Narrow<Result<P, N, Override>, T>,
     C,
-    Compound
+    Compound,
+    Lock
   >;
   readonly $assertType: <T>(
     ...check: Types.Equals<Result<P, N, Override>, T> extends true
       ? []
       : [never]
-  ) => SelectBuilder<S, P, N, D, T, C, Compound>;
+  ) => SelectBuilder<S, P, N, D, T, C, Compound, Lock>;
   readonly compile: (
     dialect: D & SelectionDialect<P>
   ) => ReturnType<typeof compileSelect>;
@@ -457,7 +466,7 @@ interface SelectResult<
       : [dialect?: SqlDialect]
   ) => Statement.Fragment;
   readonly toResolver: ToResolver<
-    SelectBuilder<S, P, N, D, Override, C, Compound>,
+    SelectBuilder<S, P, N, D, Override, C, Compound, Lock>,
     Result<P, N, Override>
   >;
   readonly findOne: () => Effect.Effect<
@@ -489,7 +498,8 @@ export interface SelectQuery<
   D extends SqlDialect = SqlDialect,
   Override = never,
   C extends Scope = EmptyScope,
-> extends SelectResult<S, P, N, D, Override, C, false> {
+  Lock extends LockState = LockState,
+> extends SelectResult<S, P, N, D, Override, C, false, Lock> {
   readonly from: <const T extends Source>(
     source: Scoped<
       T &
@@ -504,16 +514,17 @@ export interface SelectQuery<
     N,
     D & SourceDialect<T>,
     Override,
-    C
+    C,
+    Lock
   >;
-  readonly select: <const Next extends Selection>(
-    selection: Scoped<
-      Next &
-        CheckSelection<Next, S> &
-        CheckDialect<D & NoInfer<SelectionDialect<Next>>>,
-      S
-    >
-  ) => SelectQuery<S, Next, N, D, never, C>;
+  readonly select: {
+    <const Next extends Exclude<Selection, Source>>(
+      selection: CheckedSelection<Next, S, D>
+    ): SelectQuery<S, Next, N, D, never, C, Lock>;
+    <const Next extends Selection>(
+      selection: Scoped<CheckedSelection<Next, S, D>, S>
+    ): SelectQuery<S, Next, N, D, never, C, Lock>;
+  };
   readonly innerJoin: <const T extends Source, const On extends PredicateInput>(
     source: Scoped<
       NewSource<S, T> & CheckSource<T, D & SelectionDialect<P>>,
@@ -529,7 +540,8 @@ export interface SelectQuery<
     N,
     D & SourceDialect<T> & ExpressionDialect<On>,
     Override,
-    C
+    C,
+    Lock
   >;
   readonly leftJoin: <const T extends Source, const On extends PredicateInput>(
     source: Scoped<
@@ -546,7 +558,8 @@ export interface SelectQuery<
     N | T["name"],
     D & SourceDialect<T> & ExpressionDialect<On>,
     Override,
-    C
+    C,
+    Lock
   >;
   readonly rightJoin: <const T extends Source, const On extends PredicateInput>(
     source: Scoped<
@@ -563,7 +576,8 @@ export interface SelectQuery<
     N | Extract<keyof S, string>,
     D & SourceDialect<T> & ExpressionDialect<On>,
     never,
-    C
+    C,
+    Lock
   >;
   readonly fullJoin: <const T extends Source, const On extends PredicateInput>(
     source: Scoped<
@@ -581,11 +595,20 @@ export interface SelectQuery<
     N | Extract<keyof S, string> | T["name"],
     Exclude<D & SourceDialect<T> & ExpressionDialect<On>, "mysql">,
     never,
-    C
+    C,
+    Lock
   >;
   readonly crossJoin: <const T extends Source>(
     source: Scoped<NewSource<S, T> & CheckSource<T, D & SelectionDialect<P>>, C>
-  ) => SelectQuery<S & SourceEntry<T>, P, N, D & SourceDialect<T>, Override, C>;
+  ) => SelectQuery<
+    S & SourceEntry<T>,
+    P,
+    N,
+    D & SourceDialect<T>,
+    Override,
+    C,
+    Lock
+  >;
   readonly where: <const T extends PredicateInput>(
     predicate: Scoped<T & CheckExpression<T, S, D & SelectionDialect<P>>, S>
   ) => SelectQuery<
@@ -594,7 +617,8 @@ export interface SelectQuery<
     N,
     D & ExpressionDialect<T>,
     Override,
-    C
+    C,
+    Lock
   >;
   readonly having: <const T extends PredicateInput>(
     predicate: Scoped<T & CheckExpression<T, S, D & SelectionDialect<P>>, S>
@@ -604,7 +628,8 @@ export interface SelectQuery<
     N,
     D & ExpressionDialect<T>,
     Override,
-    C
+    C,
+    Lock
   >;
   readonly groupBy: {
     <const T extends readonly ExpressionInput[]>(
@@ -615,7 +640,8 @@ export interface SelectQuery<
       N,
       D & ExpressionDialect<T[number]>,
       Override,
-      C
+      C,
+      Lock
     >;
     <const T extends ExpressionInput>(
       item: (tables: S) => T & CheckExpression<T, S, D & SelectionDialect<P>>
@@ -625,7 +651,8 @@ export interface SelectQuery<
       N,
       D & ExpressionDialect<T>,
       Override,
-      C
+      C,
+      Lock
     >;
     <const T extends readonly ExpressionInput[]>(
       items: (
@@ -637,7 +664,8 @@ export interface SelectQuery<
       N,
       D & ExpressionDialect<T[number]>,
       Override,
-      C
+      C,
+      Lock
     >;
   };
   readonly orderBy: {
@@ -649,7 +677,8 @@ export interface SelectQuery<
       N,
       D & ExpressionDialect<T[number]>,
       Override,
-      C
+      C,
+      Lock
     >;
     <const T extends OrderItem>(
       item: (tables: S) => T & CheckExpression<T, S, D & SelectionDialect<P>>
@@ -659,7 +688,8 @@ export interface SelectQuery<
       N,
       D & ExpressionDialect<T>,
       Override,
-      C
+      C,
+      Lock
     >;
     <const T extends readonly OrderItem[]>(
       items: (
@@ -671,12 +701,15 @@ export interface SelectQuery<
       N,
       D & ExpressionDialect<T[number]>,
       Override,
-      C
+      C,
+      Lock
     >;
   };
-  readonly limit: (count: number) => SelectQuery<S, P, N, D, Override, C>;
-  readonly offset: (count: number) => SelectQuery<S, P, N, D, Override, C>;
-  readonly distinct: () => SelectQuery<S, P, N, D, Override, C>;
+  readonly limit: (count: number) => SelectQuery<S, P, N, D, Override, C, Lock>;
+  readonly offset: (
+    count: number
+  ) => SelectQuery<S, P, N, D, Override, C, Lock>;
+  readonly distinct: () => SelectQuery<S, P, N, D, Override, C, Lock>;
   readonly distinctOn: <
     const T extends readonly [ExpressionInput, ...ExpressionInput[]],
   >(
@@ -687,13 +720,21 @@ export interface SelectQuery<
     N,
     D & "pg" & ExpressionDialect<T[number]>,
     Override,
-    C
+    C,
+    Lock
   >;
+  readonly forShare: SelectQuery<S, P, N, D, Override, C, Lock>["forUpdate"];
   readonly forUpdate: (
-    ...check: [D & SelectionDialect<P> & ("pg" | "mysql")] extends [never]
-      ? [never]
-      : []
-  ) => SelectQuery<S, P, N, D & ("pg" | "mysql"), Override, C>;
+    ...check: [Lock] extends ["unlocked"]
+      ? [D & SelectionDialect<P> & ("pg" | "mysql")] extends [never]
+        ? [never]
+        : []
+      : [never]
+  ) => SelectQuery<S, P, N, D & ("pg" | "mysql"), Override, C, "locked">;
+  readonly nowait: (
+    ...check: [Lock] extends ["locked"] ? [] : [never]
+  ) => SelectQuery<S, P, N, D, Override, C, "nonblocking">;
+  readonly skipLocked: SelectQuery<S, P, N, D, Override, C, Lock>["nowait"];
 }
 
 type JoinedSource =
@@ -718,7 +759,7 @@ interface SelectState {
   readonly nullable: ReadonlySet<string>;
   readonly distinct?: true | readonly [SqlExpression, ...SqlExpression[]];
   readonly dialect?: SqlDialect;
-  readonly forUpdate?: true;
+  readonly lock?: SelectAst["lock"];
   readonly where?: SqlExpression;
   readonly groupBy: readonly SqlExpression[];
   readonly having?: SqlExpression;
@@ -1168,10 +1209,45 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
     });
   }
 
-  forUpdate() {
+  #wait(wait: "nowait" | "skipLocked") {
+    this.#requireSimpleSelect();
+    const { lock } = this.#state;
+
+    if (lock === undefined) {
+      throw new TypeError("A wait policy requires a row lock");
+    }
+
+    if (lock.wait !== undefined) {
+      throw new TypeError("SELECT already has a wait policy");
+    }
+
+    return this.#copy({ lock: { ...lock, wait } });
+  }
+
+  nowait() {
+    return this.#wait("nowait");
+  }
+
+  skipLocked() {
+    return this.#wait("skipLocked");
+  }
+
+  #lock(mode: "update" | "share") {
     this.#requireSimpleSelect();
 
-    return this.#copy({ forUpdate: true });
+    if (this.#state.lock !== undefined) {
+      throw new TypeError("SELECT already has a row lock");
+    }
+
+    return this.#copy({ lock: { mode } });
+  }
+
+  forShare() {
+    return this.#lock("share");
+  }
+
+  forUpdate() {
+    return this.#lock("update");
   }
 
   $if(condition: boolean, apply: (query: Query) => Query) {
@@ -1215,10 +1291,7 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
       );
 
       this.#planCache = isCompoundSelect(sets.length)
-        ? withNumericSetTransport(
-            plan,
-            sets.map(({ operand }) => operand.plan)
-          )
+        ? withSetProjection(plan, sets)
         : plan;
     }
 
@@ -1229,7 +1302,7 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
     const {
       dialect,
       distinct,
-      forUpdate,
+      lock,
       groupBy,
       having,
       joins,
@@ -1257,7 +1330,7 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
     return {
       dialect,
       distinct,
-      forUpdate,
+      lock,
       from:
         source === undefined
           ? undefined
@@ -1424,30 +1497,35 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
   }
 }
 
+type InitialSelectQuery<
+  S extends Scope,
+  P extends Selection,
+  D extends SqlDialect,
+  C extends Scope = EmptyScope,
+> = SelectQuery<S, P, never, D, never, C, "unlocked">;
+
 export interface SelectEntrypoints<D extends SqlDialect> {
   readonly from: <const T extends Source>(
     source: T & CheckSource<T, D>
-  ) => SelectQuery<SourceEntry<T>, T, never, D & SourceDialect<T>>;
+  ) => InitialSelectQuery<SourceEntry<T>, T, D & SourceDialect<T>>;
   readonly select: {
     <const T extends Source>(
       selection: T & CheckSource<T, D>
-    ): SelectQuery<SourceEntry<T>, T, never, D & SourceDialect<T>>;
+    ): InitialSelectQuery<SourceEntry<T>, T, D & SourceDialect<T>>;
     <const P extends Exclude<Selection, Source>>(
       selection: P &
         (Extract<keyof P, symbol> extends never ? unknown : never) &
         CheckDialect<D & NoInfer<SelectionDialect<P>>>
-    ): SelectQuery<EmptyScope, P, never, D>;
+    ): InitialSelectQuery<EmptyScope, P, D>;
   };
   readonly withCte: <const Name extends string, Q extends QueryOperand>(
     name: Name,
     query: Q & CheckOperand<Q, D>
-  ) => SelectQuery<
+  ) => InitialSelectQuery<
     ScopeSensitivity<EmptyScope, ReturnType<Q[typeof QueryTypeId]>> &
       ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
     never,
-    never,
     D & OperandDialect<Q>,
-    never,
     SourceEntry<OperandSource<Name, Q>>
   >;
 }
