@@ -1,4 +1,4 @@
-import type { SelectQuery } from "@pekochan069/effect-query-builder";
+import type { LockState, SelectQuery } from "@pekochan069/effect-query-builder";
 import {
   alias,
   and,
@@ -333,3 +333,7 @@ const acceptDocumentQuery = (query: DocumentQuery) => query.compile("pg");
 acceptDocumentQuery(pg.from(documents));
 
 acceptDocumentQuery(pg.from(documents).forUpdate());
+
+export type PublicLockStates = Check<
+  Types.Equals<LockState, "unlocked" | "locked" | "nonblocking">
+>;
