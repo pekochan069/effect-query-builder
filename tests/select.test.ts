@@ -1002,6 +1002,7 @@ test("UNION ALL aligns shared and inherited markers covered by assertions", () =
   const single = from(people)
     .where(eq(people.c.id, 2))
     .select({ id: fields.id });
+
   expect(
     Effect.runSync(
       Effect.provideService(multiple.unionAll(single), SqlClient.SqlClient, sql)
@@ -1012,4 +1013,26 @@ test("UNION ALL aligns shared and inherited markers covered by assertions", () =
       Effect.provideService(single.unionAll(multiple), SqlClient.SqlClient, sql)
     )
   ).toEqual([{ id: 2 }, { id: 1 }]);
+});
+
+test("UNION ALL rejects mismatched assertions inside nested JSON projections", () => {
+  const plain = from(posts).select({ note: posts.c.note });
+  const asserted = from(posts).select({ note: $notNull(posts.c.note) });
+  const rows = select({ rows: multiset(plain) });
+  const assertedRows = select({ rows: multiset(asserted) });
+
+  const message =
+    "Set operation operands must have compatible encoded projections";
+
+  expect(() => rows.unionAll(assertedRows).compile("sqlite")).toThrow(message);
+  expect(() =>
+    select({ row: jsonObject(asserted) })
+      .unionAll(select({ row: jsonObject(plain) }))
+      .compile("sqlite")
+  ).toThrow(message);
+  expect(() =>
+    select({ row: jsonObject(rows) })
+      .unionAll(select({ row: jsonObject(assertedRows) }))
+      .compile("sqlite")
+  ).toThrow(message);
 });
