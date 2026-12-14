@@ -93,6 +93,19 @@ const absentSqlite = defineSqlType({
   sqlite: undefined,
 });
 
+declare function encode(value: number): number;
+declare function encode(value: string): string;
+
+const overloadedBinding = defineSqlType({
+  sqlite: { ...numeric.sqlite, bind: encode },
+});
+
+const overloaded = select({
+  integer: cast("1", overloadedBinding, Schema.Int),
+}).as("overloaded");
+
+export const boundOverload = bind(overloaded.c.integer, 1, "sqlite");
+
 const textBinding = defineSqlType({
   pg: { ...numeric.pg, operators: { "+": [] } },
   sqlite: {
