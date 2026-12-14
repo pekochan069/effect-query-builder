@@ -69,7 +69,7 @@ type JsonSubquery<Raw> = Extract<Expression<Raw>, { kind: "jsonSubquery" }>;
 const nestedAlias = "__eqb_nested";
 
 type ColumnQualifier =
-  | { readonly kind: "unqualified" }
+  | { readonly kind: "sqliteReturning"; readonly column?: string }
   | { readonly kind: "replace"; readonly from: string; readonly to: string };
 
 const joinSql = {
@@ -291,7 +291,7 @@ class Compiler<Raw> {
     }
   }
 
-  #identifier(name: string, write = this.#write) {
+  #identifier(name: string) {
     if (!isValidSqlIdentifier(name)) {
       throw new TypeError(
         "SQL identifiers must be non-empty and contain no NUL"
@@ -305,22 +305,22 @@ class Compiler<Raw> {
         );
       }
 
-      write({ kind: "identifier", name });
+      this.#write({ kind: "identifier", name });
 
       return;
     }
 
     const delimiter = this.#dialect === "mysql" ? "`" : '"';
-    write({ kind: "text", text: quoteWithDoubledDelimiter(name, delimiter) });
+    this.#text(quoteWithDoubledDelimiter(name, delimiter));
   }
 
-  #qualifiedName(name: QualifiedName, write = this.#write) {
+  #qualifiedName(name: QualifiedName) {
     if (name.schema !== undefined) {
-      this.#identifier(name.schema, write);
-      write({ kind: "text", text: "." });
+      this.#identifier(name.schema);
+      this.#text(".");
     }
 
-    this.#identifier(name.name, write);
+    this.#identifier(name.name);
   }
 
   #stringLiteral(value: string) {
@@ -456,17 +456,17 @@ class Compiler<Raw> {
     }
   }
 
-  #column(expression: ColumnExpression<Raw>, write = this.#write) {
+  #column(expression: ColumnExpression<Raw>) {
     const qualifier = this.#qualifier;
     let schema = expression.table;
 
-    if (qualifier?.kind === "unqualified") {
+    if (qualifier?.kind === "sqliteReturning") {
       schema = undefined;
     } else if (qualifier?.kind === "replace" && schema === qualifier.from) {
       schema = qualifier.to;
     }
 
-    this.#qualifiedName({ name: expression.name, schema }, write);
+    this.#qualifiedName({ name: expression.name, schema });
   }
 
   #expression(expression: Expression<Raw>) {
@@ -810,14 +810,6 @@ class Compiler<Raw> {
     this.#text(") END");
   }
 
-  #readColumn(column: ColumnExpression<Raw>, read: NativeReader) {
-    const tokens: CompilerToken<Raw>[] = [];
-    this.#column(column, (token) => {
-      tokens.push(token);
-    });
-    this.#readValue(tokens, read);
-  }
-
   #readExpression(expression: Expression<Raw>) {
     const read = this.#nativeReader(expression.native);
 
@@ -827,13 +819,7 @@ class Compiler<Raw> {
       return;
     }
 
-    if (expression.kind === "column") {
-      this.#readColumn(expression, read);
-
-      return;
-    }
-
-    if (this.#profile === "mariadb") {
+    if (expression.kind === "column" || this.#profile === "mariadb") {
       this.#readValue(this.#captureExpression(expression), read);
 
       return;
@@ -843,11 +829,23 @@ class Compiler<Raw> {
     const name = "value";
     this.#text("(SELECT ");
     this.#withQualifier(undefined, () => {
-      this.#readColumn({ kind: "column", name, table }, read);
+      this.#readValue(
+        this.#captureExpression({ kind: "column", name, table }),
+        read
+      );
     });
     this.#text(" FROM (SELECT ");
     this.#expression(expression);
     this.#alias(name);
+
+    if (
+      this.#qualifier?.kind === "sqliteReturning" &&
+      this.#qualifier.column !== undefined
+    ) {
+      this.#text(", ");
+      this.#identifier(this.#qualifier.column);
+      this.#alias("__eqb_row");
+    }
 
     if (this.#dialect === "sqlite") {
       this.#text(`${offsetOnlyLimit("sqlite")} OFFSET 0`);
@@ -1418,9 +1416,15 @@ class Compiler<Raw> {
       this.#text(" RETURNING ");
 
       if (this.#dialect === "sqlite") {
-        this.#withQualifier({ kind: "unqualified" }, () => {
-          this.#projections(returning, undefined, true);
-        });
+        this.#withQualifier(
+          {
+            kind: "sqliteReturning",
+            column: statement.returningCorrelationColumn,
+          },
+          () => {
+            this.#projections(returning, undefined, true);
+          }
+        );
       } else {
         this.#projections(returning, undefined, true);
       }

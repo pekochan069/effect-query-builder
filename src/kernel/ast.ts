@@ -204,6 +204,7 @@ export interface SelectStatement<Raw = never> {
 
 interface WriteTarget<Raw> {
   readonly table: QualifiedName;
+  readonly returningCorrelationColumn?: string;
   readonly returning?: NonEmpty<Projection<Raw>>;
 }
 

@@ -936,7 +936,11 @@ class Write extends Effectable.Class<
 
     return flatMap(build, (statement) => {
       try {
-        const projected = { ...statement, returning: projection?.columns };
+        const projected = {
+          ...statement,
+          returning: projection?.columns,
+          returningCorrelationColumn: columns[0]?.name,
+        };
 
         const ast =
           projected.kind === "insert"
