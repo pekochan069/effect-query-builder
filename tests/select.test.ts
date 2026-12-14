@@ -844,11 +844,20 @@ test("UNION ALL rejects mismatched $notNull assertions through derived fields", 
   const derived = asserted.as("derived");
   const forwarded = from(derived).select({ note: derived.c.note });
 
+  const plainDerived = plain.as("plain");
+
+  const directlyAsserted = from(plainDerived).select({
+    note: $notNull(plainDerived.c.note),
+  });
+
   const message =
     "Set operation operands must have compatible encoded projections";
 
   expect(() => plain.unionAll(asserted).compile("sqlite")).toThrow(message);
   expect(() => plain.unionAll(forwarded).compile("sqlite")).toThrow(message);
+  expect(() => plain.unionAll(directlyAsserted).compile("sqlite")).toThrow(
+    message
+  );
 });
 
 test("$notNull rejects a non-null string decoded to null", () => {
@@ -877,4 +886,82 @@ test("$notNull rejects a non-null string decoded to null", () => {
       Effect.provideService(Effect.result(query), SqlClient.SqlClient, sql)
     )
   ).toMatchObject({ failure: { _tag: "SchemaError" } });
+});
+
+test("UNION ALL accepts matching $notNull assertions on decoded outer join columns", () => {
+  using database = new Database(":memory:");
+  const sql = fixture(database);
+  database.run("INSERT INTO posts VALUES (1, 'match')");
+
+  const joined = from(people)
+    .leftJoin(posts, eq(people.c.id, posts.c.id))
+    .where(eq(people.c.id, 1))
+    .select({ note: $notNull(posts.c.note) });
+
+  const direct = from(posts)
+    .where(eq(posts.c.id, 42))
+    .select({ note: $notNull(posts.c.note) });
+
+  expect(
+    Effect.runSync(
+      Effect.provideService(joined.unionAll(direct), SqlClient.SqlClient, sql)
+    )
+  ).toEqual([{ note: Option.some("match") }, { note: Option.some("note") }]);
+  expect(
+    Effect.runSync(
+      Effect.provideService(direct.unionAll(joined), SqlClient.SqlClient, sql)
+    )
+  ).toEqual([{ note: Option.some("note") }, { note: Option.some("match") }]);
+});
+
+test("UNION ALL accepts matching $notNull assertions on non-null outer join columns", () => {
+  using database = new Database(":memory:");
+  const sql = fixture(database);
+  database.run("INSERT INTO posts VALUES (1, 'match')");
+
+  const joined = from(posts)
+    .leftJoin(people, eq(people.c.id, posts.c.id))
+    .where(eq(posts.c.id, 1))
+    .select({ id: $notNull(people.c.id) });
+
+  const direct = from(people)
+    .where(eq(people.c.id, 2))
+    .select({ id: $notNull(people.c.id) });
+
+  expect(
+    Effect.runSync(
+      Effect.provideService(joined.unionAll(direct), SqlClient.SqlClient, sql)
+    )
+  ).toEqual([{ id: 1 }, { id: 2 }]);
+  expect(
+    Effect.runSync(
+      Effect.provideService(direct.unionAll(joined), SqlClient.SqlClient, sql)
+    )
+  ).toEqual([{ id: 2 }, { id: 1 }]);
+});
+
+test("UNION ALL aligns asserted non-null outer join columns with asserted nullable columns", () => {
+  using database = new Database(":memory:");
+  const sql = fixture(database);
+  database.run("INSERT INTO posts VALUES (1, 'match')");
+
+  const joined = from(posts)
+    .leftJoin(people, eq(people.c.id, posts.c.id))
+    .where(eq(posts.c.id, 1))
+    .select({ id: $notNull(people.c.id) });
+
+  const direct = from(posts)
+    .where(eq(posts.c.id, 42))
+    .select({ id: $notNull(posts.c.id) });
+
+  expect(
+    Effect.runSync(
+      Effect.provideService(joined.unionAll(direct), SqlClient.SqlClient, sql)
+    )
+  ).toEqual([{ id: 1 }, { id: 42 }]);
+  expect(
+    Effect.runSync(
+      Effect.provideService(direct.unionAll(joined), SqlClient.SqlClient, sql)
+    )
+  ).toEqual([{ id: 42 }, { id: 1 }]);
 });
