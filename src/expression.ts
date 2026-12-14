@@ -21,6 +21,7 @@ import {
 } from "./sql-type.ts";
 import type {
   DeclaredSqlTypeDialects,
+  IncompatibleBinding,
   SqlTypeDeclaration,
   SqlTypeName,
   SqlTypeUsage,
@@ -654,11 +655,19 @@ export function sqlOperator(
 
 type NativeColumn = Column & { readonly nativeType: SqlTypeDeclaration };
 
+type BindDialects<C extends NativeColumn> = {
+  [D in DeclaredSqlTypeDialects<C["nativeType"]>]: IncompatibleBinding<
+    NonNullable<C["nativeType"][D]>["bind"],
+    C["schema"]["Encoded"]
+  > extends never
+    ? D
+    : never;
+}[DeclaredSqlTypeDialects<C["nativeType"]>];
+
 /** Encode a native column's application value and prepare a typed SQL parameter. */
 export function bind<
   C extends NativeColumn,
-  const D extends DeclaredSqlTypeDialects<C["nativeType"]> =
-    DeclaredSqlTypeDialects<C["nativeType"]>,
+  const D extends BindDialects<C> = BindDialects<C>,
 >(
   column: C,
   input: C["schema"]["Type"],

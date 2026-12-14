@@ -25,6 +25,7 @@ import { isValidSqlIdentifier } from "./kernel/invariants.ts";
 import { defineSqlType, renderSqlType } from "./sql-type.ts";
 import type {
   FrozenSqlType,
+  IncompatibleBinding,
   SqlTypeDeclaration,
   SqlTypeDescriptor,
   SqlTypeUsage,
@@ -287,14 +288,6 @@ type EncodedField<Fields, Key extends PropertyKey> = Fields extends unknown
       ? Field["Encoded"]
       : never
     : never
-  : never;
-
-type IncompatibleBinding<Bind, Encoded> = Bind extends (
-  value: infer Input
-) => infer _Output
-  ? [Exclude<Encoded, null>] extends [Input]
-    ? never
-    : true
   : never;
 
 type IncompatibleNativeBinding<Setting, Encoded> = {

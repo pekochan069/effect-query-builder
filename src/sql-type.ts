@@ -50,6 +50,14 @@ export type DeclaredSqlTypeDialects<Native extends SqlTypeDeclaration> =
         : never;
     }[SqlDialect];
 
+export type IncompatibleBinding<Bind, Encoded> = Bind extends (
+  value: infer Input
+) => infer _Output
+  ? [Exclude<Encoded, null>] extends [Input]
+    ? never
+    : true
+  : never;
+
 type FrozenNames<Names extends readonly SqlTypeName[]> = {
   readonly [Index in keyof Names]: Readonly<Names[Index]>;
 };
