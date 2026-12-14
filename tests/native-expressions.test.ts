@@ -32,7 +32,12 @@ const addresses = Table.fromSchema(
         nativeType: defineSqlType({
           pg: {
             name: "inet",
-            operators: { "=": ["cidr"], "<<": ["cidr"], "&&": ["cidr"] },
+            operators: {
+              "=": ["cidr"],
+              "<<": ["cidr"],
+              "&&": ["cidr"],
+              "--": ["cidr"],
+            },
           },
         }),
       },
@@ -101,6 +106,14 @@ test("checks native comparison on aliased, subquery and CTE columns", () => {
   expect(() => runtimeQuery.where(undeclared).compile("pg")).toThrow(
     "Operator <> for these native SQL operands"
   );
+});
+
+test("rejects a declared SQL operator that starts a line comment", () => {
+  const query = from(addresses).where(
+    sqlOperator("--", addresses.c.address, addresses.c.prefix, Schema.Boolean)
+  );
+
+  expect(() => query.compile("pg")).toThrow("Invalid SQL operator: --");
 });
 
 test("casts bind operands and targets in lexical order", () => {
