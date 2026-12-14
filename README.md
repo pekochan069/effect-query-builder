@@ -96,6 +96,10 @@ const program = Effect.gen(function* () {
 
 Use `.findOne()`, `.findOneOption()`, `.findNonEmpty()`, or `.stream()` to change the result shape. Call `.compile("pg" | "sqlite" | "mysql")` to inspect `{ sql, params }` without opening a connection, or `.toFragment(dialect)` to interpolate a query into an Effect SQL template.
 
+Import `$notNull` from the package root to assert that a selected column has a value. For example, `.select({ title: $notNull(posts.c.title) })` excludes `null` from the result type even after a left join. The SQL stays the same. A SQL `NULL`, including one from a missing joined row, fails decoding with a `SchemaError`. Use `.where(isNotNull(posts.c.title))` to filter those rows out.
+
+On PostgreSQL and MySQL 8.4, use `.forUpdate()` or `.forShare()` inside a transaction. By default the query waits for conflicting locks. Add `.nowait()` to fail immediately or `.skipLocked()` to skip locked rows. For example, `from(posts).orderBy(posts.c.id).limit(1).forUpdate().skipLocked()` selects the first available post. PostgreSQL rejects row locks with `DISTINCT`, `DISTINCT ON`, `GROUP BY`, or `HAVING`.
+
 SQLite `RIGHT JOIN` and `FULL OUTER JOIN` require version 3.39 or later. [SQLite 3.39 release notes](https://sqlite.org/releaselog/3_39_0.html)
 
 ## Native SQL types
