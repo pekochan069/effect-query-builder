@@ -965,3 +965,51 @@ test("UNION ALL aligns asserted non-null outer join columns with asserted nullab
     )
   ).toEqual([{ id: 42 }, { id: 1 }]);
 });
+
+test("UNION ALL aligns shared and inherited markers covered by assertions", () => {
+  using database = new Database(":memory:");
+  const sql = fixture(database);
+  database.run("INSERT INTO posts VALUES (1, 'match')");
+
+  const fields = {
+    displayName: $notNull(people.c.displayName),
+    id: $notNull(people.c.id),
+  };
+
+  const joined = from(posts).leftJoin(people, eq(people.c.id, posts.c.id));
+  const derived = joined.select({ id: people.c.id }).as("derived");
+  const shared = joined.where(eq(posts.c.id, 1)).select(fields);
+  const direct = from(people).where(eq(people.c.id, 2)).select(fields);
+  const ada = { displayName: "Ada", id: 1 };
+  const lin = { displayName: "Lin", id: 2 };
+
+  expect(
+    Effect.runSync(
+      Effect.provideService(shared.unionAll(direct), SqlClient.SqlClient, sql)
+    )
+  ).toEqual([ada, lin]);
+  expect(
+    Effect.runSync(
+      Effect.provideService(direct.unionAll(shared), SqlClient.SqlClient, sql)
+    )
+  ).toEqual([lin, ada]);
+
+  const multiple = from(people)
+    .leftJoin(derived, eq(people.c.id, derived.c.id))
+    .where(eq(people.c.id, 1))
+    .select({ id: $notNull(derived.c.id) });
+
+  const single = from(people)
+    .where(eq(people.c.id, 2))
+    .select({ id: fields.id });
+  expect(
+    Effect.runSync(
+      Effect.provideService(multiple.unionAll(single), SqlClient.SqlClient, sql)
+    )
+  ).toEqual([{ id: 1 }, { id: 2 }]);
+  expect(
+    Effect.runSync(
+      Effect.provideService(single.unionAll(multiple), SqlClient.SqlClient, sql)
+    )
+  ).toEqual([{ id: 2 }, { id: 1 }]);
+});
