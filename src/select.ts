@@ -502,7 +502,7 @@ export interface SelectQuery<
   D extends SqlDialect = SqlDialect,
   Override = never,
   C extends Scope = EmptyScope,
-  Lock extends LockState = "unlocked",
+  Lock extends LockState = LockState,
 > extends SelectResult<S, P, N, D, Override, C, false, Lock> {
   readonly from: <const T extends Source>(
     source: Scoped<
@@ -1504,30 +1504,35 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
   }
 }
 
+type InitialSelectQuery<
+  S extends Scope,
+  P extends Selection,
+  D extends SqlDialect,
+  C extends Scope = EmptyScope,
+> = SelectQuery<S, P, never, D, never, C, "unlocked">;
+
 export interface SelectEntrypoints<D extends SqlDialect> {
   readonly from: <const T extends Source>(
     source: T & CheckSource<T, D>
-  ) => SelectQuery<SourceEntry<T>, T, never, D & SourceDialect<T>>;
+  ) => InitialSelectQuery<SourceEntry<T>, T, D & SourceDialect<T>>;
   readonly select: {
     <const T extends Source>(
       selection: T & CheckSource<T, D>
-    ): SelectQuery<SourceEntry<T>, T, never, D & SourceDialect<T>>;
+    ): InitialSelectQuery<SourceEntry<T>, T, D & SourceDialect<T>>;
     <const P extends Exclude<Selection, Source>>(
       selection: P &
         (Extract<keyof P, symbol> extends never ? unknown : never) &
         CheckDialect<D & NoInfer<SelectionDialect<P>>>
-    ): SelectQuery<EmptyScope, P, never, D>;
+    ): InitialSelectQuery<EmptyScope, P, D>;
   };
   readonly withCte: <const Name extends string, Q extends QueryOperand>(
     name: Name,
     query: Q & CheckOperand<Q, D>
-  ) => SelectQuery<
+  ) => InitialSelectQuery<
     ScopeSensitivity<EmptyScope, ReturnType<Q[typeof QueryTypeId]>> &
       ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>>,
     never,
-    never,
     D & OperandDialect<Q>,
-    never,
     SourceEntry<OperandSource<Name, Q>>
   >;
 }
