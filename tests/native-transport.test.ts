@@ -318,7 +318,7 @@ testDatabase(
   })
 );
 
-test("evaluates SQLite native read inputs once across result boundaries", () => {
+test("evaluates SQLite native read inputs once across result boundaries", async () => {
   using db = new Database(":memory:");
 
   let calls = 0;
@@ -383,5 +383,27 @@ test("evaluates SQLite native read inputs once across result boundaries", () => 
   );
 
   expect(decode(rows[0]?.[0]).map(Object.values)).toEqual(expected);
+  expect(calls).toBe(4);
+
+  db.run("CREATE TABLE written (id INTEGER PRIMARY KEY) WITHOUT ROWID");
+  const written = Table.fromSchema(
+    "written",
+    Schema.Struct({ id: Schema.Int })
+  );
+  const insert = insertInto(written)
+    .values([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }])
+    .returning({ value: rawValue });
+
+  calls = 0;
+  const compiled = await Effect.runPromise(insert.compile("sqlite"));
+  const params = Schema.decodeUnknownSync(Schema.Array(Schema.Number))(
+    compiled.params
+  );
+  expect(db.query(compiled.sql).values(...params)).toEqual([
+    ["value"],
+    [null],
+    ["value"],
+    [null],
+  ]);
   expect(calls).toBe(4);
 });
