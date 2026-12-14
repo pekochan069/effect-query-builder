@@ -793,3 +793,20 @@ test("$notNull rejects SQL NULL before a nullable decoder can map it to None", (
     )
   ).toMatchObject({ failure: { _tag: "SchemaError" } });
 });
+
+test("$notNull preserves left join SQL and rejects unmatched derived columns", () => {
+  using database = new Database(":memory:");
+  const sql = fixture(database);
+  const authors = from(people).select({ id: people.c.id }).as("authors");
+  const joined = from(posts).leftJoin(authors, eq(posts.c.id, authors.c.id));
+  const query = joined.select({ id: $notNull(authors.c.id) });
+
+  expect(query.compile("sqlite")).toEqual(
+    joined.select({ id: authors.c.id }).compile("sqlite")
+  );
+  expect(
+    Effect.runSync(
+      Effect.provideService(Effect.result(query), SqlClient.SqlClient, sql)
+    )
+  ).toMatchObject({ failure: { _tag: "SchemaError" } });
+});
