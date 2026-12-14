@@ -119,7 +119,21 @@ const projectOrder = <Raw>(
   const aliases = new Set(query.projections.map(({ alias }) => alias));
   const order: { alias: string; direction: "asc" | "desc" }[] = [];
 
-  for (const [index, { direction, expression }] of orderBy.entries()) {
+  for (const [
+    index,
+    { direction, expression, position },
+  ] of orderBy.entries()) {
+    if (position !== undefined) {
+      const alias = query.projections[position - 1]?.alias;
+
+      if (alias === undefined) {
+        return { orderBy: undefined, query };
+      }
+
+      order.push({ alias, direction });
+      continue;
+    }
+
     const projected = projections.find((projection) => {
       const candidate = projection.expression;
 

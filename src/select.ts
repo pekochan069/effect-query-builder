@@ -751,6 +751,30 @@ const addSource = (scope: Scope, source: Source) => {
   return Object.freeze({ ...scope, [source.name]: source });
 };
 
+const orderPosition = (expression: SqlExpression) => {
+  if (expression.kind !== "raw") {
+    return {};
+  }
+
+  let text = "";
+
+  for (const segment of expression.value.segments) {
+    if (segment._tag !== "Literal" || (segment.params?.length ?? 0) > 0) {
+      return {};
+    }
+
+    text += segment.value;
+  }
+
+  text = text.trim();
+
+  while (text.startsWith("(") && text.endsWith(")")) {
+    text = text.slice(1, -1).trim();
+  }
+
+  return /^[+-]?\d+$/u.test(text) ? { position: Number(text) } : {};
+};
+
 const checkInput = (
   input: ExpressionInput | SelectExpression,
   scope: Scope
@@ -1102,9 +1126,12 @@ class Query extends Effectable.Class<readonly unknown[], SelectError, unknown> {
         const input = ordered ? item.expression : item;
         checkInput(input, this.#state.scope);
 
+        const expression = toExpressionNode(input);
+
         return {
           direction: ordered ? item.direction : ("asc" as const),
-          expression: toExpressionNode(input),
+          expression,
+          ...orderPosition(expression),
         };
       });
 

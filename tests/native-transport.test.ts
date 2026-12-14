@@ -419,9 +419,11 @@ testDatabase(
   sqliteLayer,
   Effect.gen(function* testPositionalOrder() {
     const sql = yield* SqlClient.SqlClient;
+
     const nativeType = defineSqlType({
       sqlite: { name: "INTEGER", read: (column) => column },
     });
+
     const values = Table.fromSchema(
       "sample",
       Schema.Struct({ x: Schema.Int }),
@@ -440,6 +442,7 @@ testDatabase(
       fixed: raw(Schema.Int, literal("0")),
       x: values.c.x,
     });
+
     expect(yield* projected.orderBy(desc(literal(" ((2)) "))).limit(1)).toEqual(
       [{ fixed: 0, x: 3 }]
     );
