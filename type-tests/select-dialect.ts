@@ -350,3 +350,11 @@ export type LegacyLockStateCannotNarrow = Check<
 export type ConditionalLockStateCannotNarrow = Check<
   RejectsAssignment<typeof conditionalUpdate, typeof unlockedDocument>
 >;
+
+export type LegacyLockStateCannotAssumeLocked = Check<
+  RejectsAssignment<DocumentQuery, typeof lockedDocument>
+>;
+
+export type ConditionalWaitCannotAssumeLocked = Check<
+  RejectsAssignment<typeof conditionalWait, typeof lockedDocument>
+>;
