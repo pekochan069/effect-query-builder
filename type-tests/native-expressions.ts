@@ -100,6 +100,12 @@ const overloadedBinding = defineSqlType({
   sqlite: { ...numeric.sqlite, bind: encode },
 });
 
+export const overloadedTable = Table.fromSchema(
+  "overloaded",
+  Schema.Struct({ id: Schema.Int }),
+  { columns: { id: { nativeType: overloadedBinding } } }
+);
+
 const overloaded = select({
   integer: cast("1", overloadedBinding, Schema.Int),
 }).as("overloaded");

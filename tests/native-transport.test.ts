@@ -405,12 +405,17 @@ test("evaluates SQLite native read inputs once across result boundaries", async 
     compiled.params
   );
 
-  expect(db.query(compiled.sql).values(...params)).toEqual([
-    ["value"],
-    [null],
-    ["value"],
-    [null],
-  ]);
+  const expectedValues = [["value"], [null], ["value"], [null]];
+
+  expect(db.query(compiled.sql).values(...params)).toEqual(expectedValues);
+  expect(calls).toBe(4);
+
+  const unmapped = Table.fromSchema("records", Schema.Struct({}));
+  const remove = deleteFrom(unmapped).returning({ value: rawValue });
+
+  calls = 0;
+  const deleted = await Effect.runPromise(remove.compile("sqlite"));
+  expect(db.query(deleted.sql).values()).toEqual(expectedValues);
   expect(calls).toBe(4);
 });
 
