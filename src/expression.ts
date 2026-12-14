@@ -358,6 +358,11 @@ export const setColumnResultSchema = (
   schema: Schema.Constraint
 ) => columnResultSchemas.set(column, schema);
 
+const assertedColumns = new WeakMap<Column, Column>();
+
+export const originalColumn = (column: Column) =>
+  assertedColumns.get(column) ?? column;
+
 const NotNullTypeId = Symbol("effect-query-builder/NotNull");
 
 export interface NotNull {
@@ -369,6 +374,7 @@ export const $notNull: <C extends Column>(column: C) => C & NotNull = (
   column
 ) => {
   const asserted = Object.freeze({ ...column, [NotNullTypeId]: true as const });
+  assertedColumns.set(asserted, originalColumn(column));
   const resultSchema = columnResultSchemas.get(column);
 
   if (resultSchema !== undefined) {

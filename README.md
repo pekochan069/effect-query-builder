@@ -224,6 +224,8 @@ const writeProgram = Effect.gen(function* () {
 });
 ```
 
+You can use `$notNull` on a write target column in `WHERE` and `RETURNING`. It leaves the SQL unchanged. If `.returning({ note: $notNull(notes.c.note) })` receives SQL `NULL`, decoding fails with a `SchemaError` after the write runs.
+
 PostgreSQL and SQLite support `.onConflictDoNothing()`, `.onConflictDoUpdate(target, patch)`, and `.returning(...)`. MySQL supports `.onDuplicateKeyUpdate(patch)`, and the `mariadb` export from `@pekochan069/effect-query-builder/mysql` enables `RETURNING` on inserts and deletes for MariaDB 10.5 or newer. Use `.returning()` to decode the full table row or pass a projection to decode selected fields. [MariaDB 10.5 release notes](https://mariadb.com/docs/release-notes/community-server/old-releases/10.5/what-is-mariadb-105)
 
 The upsert callback can combine existing column values with incoming ones.
