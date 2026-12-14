@@ -1,3 +1,4 @@
+import type { SelectQuery } from "@pekochan069/effect-query-builder";
 import {
   alias,
   and,
@@ -315,3 +316,20 @@ pg.from(documents)
   .forUpdate()
   .$if(lockRows, (query) => query.offset(1))
   .nowait();
+
+const noCtes = Object.freeze({});
+
+type DocumentQuery = SelectQuery<
+  { readonly documents: typeof documents },
+  typeof documents,
+  never,
+  "pg",
+  never,
+  typeof noCtes
+>;
+
+const acceptDocumentQuery = (query: DocumentQuery) => query.compile("pg");
+
+acceptDocumentQuery(pg.from(documents));
+
+acceptDocumentQuery(pg.from(documents).forUpdate());
