@@ -101,10 +101,33 @@ export const firstRowLimit = (limit: number | undefined) =>
     limit !== undefined && Number.isSafeInteger(limit)
   );
 
+const orderPosition = (literal: string, dialect: SqlDialect | undefined) => {
+  let text = literal.trim();
+
+  if (dialect === "sqlite") {
+    text = text.replaceAll(/\/\*.*?\*\//gsu, " ").trim();
+  }
+
+  while (text.startsWith("(") && text.endsWith(")")) {
+    text = text.slice(1, -1).trim();
+  }
+
+  if (dialect === "sqlite") {
+    text = text.replace(/^\+\s*/u, "");
+
+    if (/^0x[\da-f]+$/iu.test(text)) {
+      return Number(text);
+    }
+  }
+
+  return /^\d+$/u.test(text) ? Number(text) : undefined;
+};
+
 const projectOrder = <Raw>(
   query: SelectStatement<Raw>,
   prefix: string,
-  strictDistinct: boolean
+  strictDistinct: boolean,
+  dialect: SqlDialect | undefined
 ) => {
   const orderBy = (query.sets?.length ?? 0) > 0 ? undefined : query.orderBy;
 
@@ -119,10 +142,10 @@ const projectOrder = <Raw>(
   const aliases = new Set(query.projections.map(({ alias }) => alias));
   const order: { alias: string; direction: "asc" | "desc" }[] = [];
 
-  for (const [
-    index,
-    { direction, expression, position },
-  ] of orderBy.entries()) {
+  for (const [index, { direction, expression, literal }] of orderBy.entries()) {
+    const position =
+      literal === undefined ? undefined : orderPosition(literal, dialect);
+
     if (position !== undefined) {
       const alias = query.projections[position - 1]?.alias;
 
@@ -1149,7 +1172,7 @@ class Compiler<Raw> {
     const mysql = this.#dialect === "mysql";
 
     const { orderBy, query: input } = mysql
-      ? projectOrder(query, "__eqb_nested_order_", true)
+      ? projectOrder(query, "__eqb_nested_order_", true, this.#dialect)
       : { orderBy: undefined, query };
 
     const aggregate = jsonAggregates[this.#dialect ?? "sqlite"];
@@ -1315,7 +1338,8 @@ class Compiler<Raw> {
     const { orderBy, query: input } = projectOrder<Raw>(
       { ...query, projections: [first, ...rest] },
       "__eqb_result_order_",
-      false
+      false,
+      this.#dialect
     );
 
     const table = "__eqb_result";

@@ -175,7 +175,7 @@ interface CommonTableExpression<Raw> {
 }
 
 interface OrderBy<Raw> {
-  readonly position?: number;
+  readonly literal?: string;
   readonly expression: Expression<Raw>;
   readonly direction: "asc" | "desc";
 }
