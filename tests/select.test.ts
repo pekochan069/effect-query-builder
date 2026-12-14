@@ -844,11 +844,10 @@ test("UNION ALL rejects mismatched $notNull assertions through derived fields", 
   const derived = asserted.as("derived");
   const forwarded = from(derived).select({ note: derived.c.note });
 
-  for (const operand of [asserted, forwarded]) {
-    expect(() => plain.unionAll(operand).compile("sqlite")).toThrow(
-      "Set operation operands must have compatible encoded projections"
-    );
-  }
+  const message =
+    "Set operation operands must have compatible encoded projections";
+  expect(() => plain.unionAll(asserted).compile("sqlite")).toThrow(message);
+  expect(() => plain.unionAll(forwarded).compile("sqlite")).toThrow(message);
 });
 
 test("$notNull rejects a non-null string decoded to null", () => {

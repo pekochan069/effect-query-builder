@@ -105,6 +105,7 @@ export interface ProjectionField {
   readonly native?: SqlTypeUsage;
   readonly inputs: readonly string[];
   readonly nullable: boolean;
+  /** Number of presence markers already in scope when $notNull was applied. Later joins may still yield a missing row. */
   readonly assertionMarkerCount?: number;
   readonly decode: Decode;
 }
