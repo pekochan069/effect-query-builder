@@ -814,15 +814,31 @@ test("$notNull preserves left join SQL and rejects unmatched derived columns", (
 test("a later left join permits a missing row from an asserted projection", () => {
   using database = new Database(":memory:");
   const sql = fixture(database);
+  database.run("INSERT INTO posts VALUES (1, NULL)");
+
   const ids = from(posts)
     .select({ id: $notNull(posts.c.id) })
     .as("ids");
 
   const query = from(people)
     .leftJoin(ids, eq(people.c.id, ids.c.id))
-    .select({ id: ids.c.id });
+    .select({ id: ids.c.id })
+    .orderBy(people.c.id);
 
   expect(
     Effect.runSync(Effect.provideService(query, SqlClient.SqlClient, sql))
-  ).toEqual([{ id: null }, { id: null }]);
+  ).toEqual([{ id: 1 }, { id: null }]);
+});
+
+test("UNION ALL rejects mismatched $notNull assertions through derived fields", () => {
+  const plain = from(posts).select({ note: posts.c.note });
+  const asserted = from(posts).select({ note: $notNull(posts.c.note) });
+  const derived = asserted.as("derived");
+  const forwarded = from(derived).select({ note: derived.c.note });
+
+  for (const operand of [asserted, forwarded]) {
+    expect(() => plain.unionAll(operand).compile("sqlite")).toThrow(
+      "Set operation operands must have compatible encoded projections"
+    );
+  }
 });

@@ -105,7 +105,7 @@ export interface ProjectionField {
   readonly native?: SqlTypeUsage;
   readonly inputs: readonly string[];
   readonly nullable: boolean;
-  readonly asserted?: true;
+  readonly assertionMarkerCount?: number;
   readonly decode: Decode;
 }
 
@@ -117,7 +117,7 @@ const decodeNonNull = Schema.decodeUnknownEffect(
 
 const requireValue: (field: ProjectionField) => ProjectionField = (field) => ({
   ...field,
-  asserted: true,
+  assertionMarkerCount: field.inputs.length - 1,
   decode: (row) =>
     row[field.alias] === null
       ? decodeNonNull(null)
@@ -224,6 +224,7 @@ interface ProjectionSlot {
     | "value";
   readonly path: FieldPath;
   readonly markers?: readonly string[];
+  readonly assertionMarkerCount?: number;
   readonly encoding?: string;
   readonly booleanCodec?: "predicate" | "bit";
   readonly numericTransport?: true;
@@ -530,7 +531,11 @@ const assertCompatibleEncoding = (
     left.some(({ slot }, index) => {
       const other = right[index]?.slot;
 
-      return other !== undefined && !areSetEncodingsCompatible(slot, other);
+      return (
+        other !== undefined &&
+        (slot.assertionMarkerCount !== other.assertionMarkerCount ||
+          !areSetEncodingsCompatible(slot, other))
+      );
     })
   ) {
     throw new TypeError(
@@ -884,7 +889,7 @@ export const planProjection: (
         throw new TypeError(`Unknown derived SELECT column: ${item.key}`);
       }
 
-      const marker = projectionMarker(field.asserted);
+      const marker = projectionMarker(field.assertionMarkerCount !== undefined);
 
       const inputs = field.inputs
         .filter((input) => input !== field.alias)
@@ -902,11 +907,17 @@ export const planProjection: (
             ] as const
         );
 
-      const markers = inputs.map(([, alias]) => alias);
+      const markers = requiresMarkers(
+        marker,
+        inputs.map(([, alias]) => alias)
+      );
 
       const alias = add(toExpressionNode(item), {
         ...projectionEncoding(field.resultSchema ?? field.schema),
-        markers: requiresMarkers(marker, markers),
+        assertionMarkerCount: assertsNotNull(item)
+          ? markers.length
+          : field.assertionMarkerCount,
+        markers,
         path,
         role: "value",
       });
@@ -925,9 +936,12 @@ export const planProjection: (
 
     const node = toExpressionNode(item);
 
+    const markers = requiresMarkers(marker);
+
     const alias = add(node, {
       ...projectionEncoding(item.schema),
-      markers: requiresMarkers(marker),
+      assertionMarkerCount: assertsNotNull(item) ? markers.length : undefined,
+      markers,
       path,
       role: "value",
     });
