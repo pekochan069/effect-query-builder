@@ -47,7 +47,7 @@ export type SelectionItem = Source | Column | Expression;
 
 export type Selection = Source | Readonly<Record<string, SelectionItem>>;
 
-type IsOuter<V, Nulls extends string> = V extends Source
+export type IsOuter<V, Nulls extends string> = V extends Source
   ? V["name"] extends Nulls
     ? true
     : false

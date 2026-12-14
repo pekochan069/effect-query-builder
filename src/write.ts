@@ -43,7 +43,7 @@ import type {
   ScalarValue,
 } from "./select-source.ts";
 import { QueryTypeId } from "./select.ts";
-import type { OperandDialect, QueryOperand } from "./select.ts";
+import type { OperandDialect, OperandNulls, QueryOperand } from "./select.ts";
 import { nativeColumnType } from "./sql-type.ts";
 import { isColumn } from "./table.ts";
 import type { Column, RowSchema, TableSource } from "./table.ts";
@@ -111,9 +111,11 @@ type ForKey<Row, Key extends string> = Row extends unknown
       : never
   : never;
 
-type SelectedSqlValue<P, Row, K extends ScalarKey<P>> =
+type SelectedSqlValue<P, Q extends QueryOperand, K extends ScalarKey<P>> =
   | NonNullable<ScalarValue<P, K>>
-  | (null extends ScalarEncoded<P, K> | ForKey<Row, K> ? null : never);
+  | (null extends ScalarEncoded<P, K, OperandNulls<Q>> | ForKey<SelectRow<Q>, K>
+      ? null
+      : never);
 
 type RequiredEncodedKeys<S extends RowSchema> = StringKey<
   {
@@ -125,29 +127,29 @@ type RequiredEncodedKeys<S extends RowSchema> = StringKey<
   }[keyof S["Encoded"]]
 >;
 
-type InvalidSelectFields<S extends RowSchema, P, Row> = {
+type InvalidSelectFields<S extends RowSchema, P, Q extends QueryOperand> = {
   [K in keyof S["fields"]]-?: StringKey<K> extends ScalarKey<P>
-    ? [SelectedSqlValue<P, Row, StringKey<K>>] extends [
-        S["fields"][K]["Encoded"],
-      ]
+    ? [SelectedSqlValue<P, Q, StringKey<K>>] extends [S["fields"][K]["Encoded"]]
       ? never
       : K
     : never;
 }[keyof S["fields"]];
 
-type InvalidInsertProjection<S extends RowSchema, P, Row> = [P] extends [never]
+type InvalidInsertProjection<S extends RowSchema, P, Q extends QueryOperand> = [
+  P,
+] extends [never]
   ? true
   : P extends unknown
     ? | Exclude<RequiredEncodedKeys<S>, ScalarKey<P>>
       | Exclude<ScalarKey<P>, StringKey<keyof S["fields"]>>
       | NonScalarKey<P>
-      | InvalidSelectFields<S, P, Row>
+      | InvalidSelectFields<S, P, Q>
       | ([ScalarKey<P>] extends [never] ? true : never)
     : never;
 
 type CheckInsertSelect<S extends RowSchema, Q extends QueryOperand> = [
   Q extends QueryOperand
-    ? InvalidInsertProjection<S, SelectProjection<Q>, SelectRow<Q>>
+    ? InvalidInsertProjection<S, SelectProjection<Q>, Q>
     : never,
 ] extends [never]
   ? unknown

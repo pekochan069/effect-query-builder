@@ -247,7 +247,9 @@ export const QueryTypeId = Symbol("effect-query-builder/SelectQuery");
 interface QuerySnapshot<
   P extends Selection = Selection,
   S extends Scope = Scope,
+  N extends string = string,
 > {
+  readonly nullableSources?: N;
   readonly plan: ProjectionPlan;
   readonly ast: SelectAst;
   readonly selection: P;
@@ -278,6 +280,10 @@ type CheckOperand<Q extends QueryOperand, D extends SqlDialect> = CheckDialect<
   D & NoInfer<OperandDialect<Q>>
 >;
 
+export type OperandNulls<Q extends QueryOperand> = NonNullable<
+  ReturnType<Q[typeof QueryTypeId]>["nullableSources"]
+>;
+
 type OperandSource<
   Name extends string,
   Q extends QueryOperand,
@@ -286,7 +292,8 @@ type OperandSource<
   ReturnType<Q[typeof QueryTypeId]>["selection"],
   OperandRow<Q>,
   Exclude<Effect.Services<Q>, SqlClient.SqlClient>,
-  OperandDialect<Q>
+  OperandDialect<Q>,
+  OperandNulls<Q>
 > &
   ExplicitDialect<NeedsExplicitDialect<ReturnType<Q[typeof QueryTypeId]>>> &
   DialectSensitive<NeedsDialectSensitivity<ReturnType<Q[typeof QueryTypeId]>>>;
@@ -329,7 +336,7 @@ interface SelectResult<
   readonly segments: RequiresSelectDialect<P, D, S> extends true
     ? unknown
     : Statement.Fragment["segments"];
-  readonly [QueryTypeId]: () => QuerySnapshot<P, S> &
+  readonly [QueryTypeId]: () => QuerySnapshot<P, S, N> &
     ExplicitDialect<NestedSelect<P, S>> &
     DialectSensitive<QuerySensitivity<P, S>>;
   readonly as: <const Name extends string>(
@@ -339,7 +346,8 @@ interface SelectResult<
     P,
     Result<P, N, Override>,
     DecodeServices<P>,
-    D & SelectionDialect<P>
+    D & SelectionDialect<P>,
+    N
   > &
     ExplicitDialect<NestedSelect<P, S>> &
     DialectSensitive<QuerySensitivity<P, S>>;

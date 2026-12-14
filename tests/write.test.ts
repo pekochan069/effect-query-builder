@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
 import { DateTime, Effect, Exit, Result, Schema, Stream } from "effect";
+import { cast } from "effect/Function";
 import { Reactivity } from "effect/reactivity";
 import { Model } from "effect/schema";
 import { SqlClient, SqlError, Statement } from "effect/sql";
@@ -975,7 +976,9 @@ test("INSERT SELECT rejects a nullable joined field even with $notNull", () => {
     .leftJoin(other, eq(other.c.id, target.c.id))
     .select({ id: $notNull(other.c.id) });
 
-  const query = insertInto(target).fromSelect(source);
+  const query = insertInto(target).fromSelect(
+    cast<typeof source, never>(source)
+  );
 
   expect(Effect.runSync(Effect.result(query.compile("pg")))).toMatchObject({
     failure: {

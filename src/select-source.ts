@@ -21,7 +21,11 @@ import type {
 } from "./expression.ts";
 import type { SelectStatement } from "./kernel/ast.ts";
 import type { SqlDialect } from "./kernel/compile.ts";
-import type { ProjectionPlan, Selection } from "./select-projection.ts";
+import type {
+  IsOuter,
+  ProjectionPlan,
+  Selection,
+} from "./select-projection.ts";
 import type { SqlTypeDeclaration } from "./sql-type.ts";
 import {
   alias as aliasTable,
@@ -77,10 +81,9 @@ export type FieldSchema<
   ? ScalarFields<P>[Key]["schema"]
   : never;
 
-export type ScalarEncoded<P, Key extends ScalarKey<P>> = FieldSchema<
-  P,
-  Key
->["Encoded"];
+export type ScalarEncoded<P, Key extends ScalarKey<P>, N extends string> =
+  | FieldSchema<P, Key>["Encoded"]
+  | (true extends IsOuter<ScalarFields<P>[Key], N> ? null : never);
 
 export type ScalarNativeType<
   P,
@@ -125,11 +128,16 @@ type FieldValue<Row, Key extends string> = Key extends keyof NonNullable<Row>
     ? NonNullable<Row>[NumericKey & keyof NonNullable<Row>]
     : never;
 
-type ProjectedSchema<P, Key extends ScalarKey<P>, Row> = Schema.Constraint &
+type ProjectedSchema<
+  P,
+  Key extends ScalarKey<P>,
+  Row,
+  N extends string = never,
+> = Schema.Constraint &
   ProjectedSqlValue<FieldSqlValue<P, Key>> & {
     readonly Type: FieldValue<Row, Key> | (null extends Row ? null : never);
     readonly Encoded:
-      | FieldSchema<P, Key>["Encoded"]
+      | ScalarEncoded<P, Key, N>
       | (null extends Row | FieldValue<Row, Key> ? null : never);
     readonly DecodingServices: FieldSchema<P, Key>["DecodingServices"];
     readonly EncodingServices: FieldSchema<P, Key>["EncodingServices"];
@@ -182,13 +190,14 @@ export type DerivedSelection<
   Row,
   R,
   D extends SqlDialect,
+  N extends string,
 > = DerivedSource<
   Name,
   {
     readonly [K in ScalarKey<P>]: Column<
       { readonly name: Name },
       K,
-      ProjectedSchema<P, K, Row>,
+      ProjectedSchema<P, K, Row, N>,
       boolean,
       undefined,
       Exclude<SqlDialect, ExpressionDialect<ScalarFields<P>[K]>>,
