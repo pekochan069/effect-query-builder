@@ -102,6 +102,13 @@ const textBinding = defineSqlType({
   },
 });
 
+declare const optionalBinding: {
+  sqlite: typeof textBinding.sqlite | typeof numeric.sqlite;
+};
+const uncertain = select({
+  integer: cast("1", optionalBinding, Schema.Int),
+}).as("uncertain");
+
 const integer = cast("1", textBinding, Schema.Int);
 const results = select({
   integer,
@@ -115,6 +122,9 @@ export const boundText = bind(results.c.encodedText, 1, "sqlite");
 type Check<T extends true> = T;
 
 export type NativeExpressionChecks = [
+  Check<
+    Types.Equals<Parameters<typeof bind<typeof uncertain.c.integer>>[2], never>
+  >,
   Check<
     Types.Equals<Parameters<typeof bind<typeof results.c.integer>>[2], "pg">
   >,
