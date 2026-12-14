@@ -524,6 +524,11 @@ const projectionLayout = (columns: readonly ProjectionColumn[]) => {
   }));
 };
 
+const laterJoinCount = (slot: ProjectionSlot) =>
+  slot.assertionMarkerCount === undefined
+    ? undefined
+    : (slot.markers?.length ?? 0) - slot.assertionMarkerCount;
+
 const assertCompatibleEncoding = (
   left: readonly ProjectionColumn[],
   right: readonly ProjectionColumn[]
@@ -534,7 +539,7 @@ const assertCompatibleEncoding = (
 
       return (
         other !== undefined &&
-        (slot.assertionMarkerCount !== other.assertionMarkerCount ||
+        (laterJoinCount(slot) !== laterJoinCount(other) ||
           !areSetEncodingsCompatible(slot, other))
       );
     })
@@ -553,14 +558,20 @@ const omittableSetMarkers = (plan: ProjectionPlan, other: ProjectionPlan) => {
       ? other.fields[key]
       : undefined;
 
+    if (field.inputs.length !== 2 || opposite?.inputs.length !== 1) {
+      continue;
+    }
+
     const { ast } = field.schema;
 
+    const bothAsserted =
+      field.assertionMarkerCount === 1 && opposite.assertionMarkerCount === 0;
+
     if (
-      field.inputs.length !== 2 ||
-      opposite?.inputs.length !== 1 ||
-      ast.encoding !== undefined ||
-      !nonNullScalar.has(ast._tag) ||
-      !preservesNull(opposite.schema.ast)
+      !bothAsserted &&
+      (ast.encoding !== undefined ||
+        !nonNullScalar.has(ast._tag) ||
+        !preservesNull(opposite.schema.ast))
     ) {
       continue;
     }
